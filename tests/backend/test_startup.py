@@ -463,7 +463,7 @@ def test_requirements_cover_what_the_backend_loads():
 
 
 def test_pinned_builds_are_documented_and_installed():
-    text = (ROOT / "REQUIREMENTS.md").read_text(encoding="utf-8")
+    text = (ROOT / "DEVLOG.md").read_text(encoding="utf-8")
     for item in _requirements():
         if item["id"] not in ("llama", "nemo"):
             continue

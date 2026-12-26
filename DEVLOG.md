@@ -1,9 +1,12 @@
-# REQUIREMENTS.md
+# DEVLOG.md
 
-What this project does and why. How the work is done lives in CLAUDE.md;
-history lives in git. Requirement ids are stable (code comments cite them);
-retired ids are listed at the end. `B-n` ids in code comments and commit
-messages are fixed bugs from an earlier review: `git log --grep "B-14"`.
+What AI Video Call does and why: its design decisions, its requirements and how
+to develop it. How AI agents work on it is in [`CLAUDE.md`](CLAUDE.md); how to
+install and use it is in the [`README.md`](README.md). This is not a changelog:
+history lives in git.
+
+Requirement ids (`R-n`) are stable, because code comments cite them. `B-n` ids in code comments are fixed bugs from an
+earlier review.
 
 ## Objective
 A Windows desktop app (Godot 4.7) showing a talking 3D avatar you hold a
@@ -45,6 +48,97 @@ About 2.7 GB stay free. The Qwen4 engram takes 11 GB of RAM; llama-server
 commits about 23 GB in all, so 32 GB of RAM is tight. If VRAM gets tight: `STT_DEVICE=cpu`
 frees 0.8 GB and costs 0.15-0.7 s per spoken turn. Multi-token prediction
 was measured (+490 MiB for 80 -> 88 tokens/s) and left off.
+
+## Design decisions
+
+The goal behind most of these is a natural conversation: people leave about
+0.2 s between turns, and a pause of more than 2 s begins to feel wrong. The
+app answers in about 0.8 s. Numbers here were measured on an RTX 4060 Ti 16 GB;
+the exact behavior is under [Requirements](#requirements).
+
+### Answering quickly
+
+**A picture every second while you speak, not one when you stop.** Qwen4 needs
+time to read a picture. Taking it at the end of your turn put all of that into
+the silence before the reply. Now the reading happens while you are still
+talking. What the model gets is still one recent picture, not a video: each
+one replaces the one before, and only the latest is used for the answer.
+
+| Average | One picture at the end | One every second |
+|---|---|---|
+| Camera: until the avatar speaks | 1.43 s | 0.89 s |
+| Shared screen: until the avatar speaks | 2.06 s | 0.76 s |
+
+(17 turns before, 5 after. The pause that ends a turn went from 0.5 to 0.2 s
+at the same time, so 0.3 s of the gain comes from that.)
+
+The price is GPU work for pictures that are never used, and an answer about
+what was visible up to a second or so before you stopped. That is why pictures are only
+read while you speak or type, and no new one is started once you pause: it
+would be in the way of the reply.
+
+**The picture is a message of its own, in front of your words.** llama-server
+can continue this model only from the start of the last message. With picture
+and words in one message, it read the picture again although it already had it.
+The note that says what the picture is ("the user, from their webcam") stands
+before the picture: next to the words, the model claimed to see nothing in 5
+of 60 tries, this way in none.
+
+**Only the latest picture is kept.** The model gets the last 6 turns as text,
+with a note where a picture was. Old pictures would fill the context of 8,192
+tokens.
+
+**Pictures have 0.5 megapixels.** Fewer pixels are read faster. Small text on
+a shared screen may need more: **Picture size** under Qwen4 in the settings.
+
+**A dropped image stops the camera and screen pictures** until the avatar
+answers it. You are asking about that image, and a newer picture would replace
+it. It is not used up by a pause in mid-sentence, a cough or a failed reply.
+
+**The conversation is read ahead, too.** While you speak or type, the model
+reads what was said so far, so only your new words are left. It also keeps the
+GPU awake, which slows down after a second or two without work.
+
+**0.2 s of silence ends your turn.** Every reply waits for this. A short wait
+can cut in when you pause to think, but nothing is lost: talk on, and the
+first half goes to the model together with the rest. The pause can be
+made longer under Silero in the settings.
+
+**Speech starts with the first sentence.** Kokoro gets every sentence as soon
+as it is complete, while Qwen4 writes the next one. Whole sentences, because
+Kokoro needs them for a natural melody. The model is asked for a short first one.
+
+**Speech goes first on the GPU.** Qwen4 kept the GPU so busy that a sentence
+took Kokoro 1.05 s. With llama-server in Windows' lowest GPU priority it takes
+0.2 s, and Qwen4 writes only 5% slower.
+
+### Models
+
+**Separate models instead of one that does everything.** Qwen4 sees pictures
+but takes no audio, so Nemotron writes down what you say (about 20 ms). The
+parts can be tuned and replaced one by one.
+
+**Kokoro for the voice.** It reports when each sound is spoken, which is what
+drives the mouth, and it is small and fast. More expressive voices exist; they
+would need a second model to find those times.
+
+**Everything on the GPU except the Qwen4 engram.** At 11 GB the engram does
+not fit beside the rest in 16 GB. Silero would run
+as well on the processor; it is on the GPU to keep to that one exception.
+
+**Only American and British voices.** Kokoro's other voices read English by
+the spelling rules of their own language and mispronounce it.
+
+### Privacy and safety
+
+**Everything runs on your PC.** What you say, your camera and your screen are not
+sent to any online service. Camera and screen sharing are off when a call starts,
+unless you switch the camera on yourself on the Setup page. Logs, which contain
+the conversation, are only written if you ask for them.
+
+**Both services accept connections from this PC only.** Web pages in your browser
+could still reach them, so the backend refuses connections from
+web pages and llama-server needs a key that is new at every start.
 
 ## Requirements
 
@@ -545,90 +639,82 @@ was measured (+490 MiB for 80 -> 88 tokens/s) and left off.
       The dev workflow stays unchanged.
       Runtime target: >= 16 GB VRAM, >= 32 GB RAM, model weights on the GPU.
 
-### Not done
-Agreed but not built. Loose ideas are in the Backlog section. Nothing
-at the moment.
+## Development
 
-## Backlog
-Ideas from the earlier review that were checked against the code and are
-still open. None is agreed: ask the user before building one, then turn it
-into a requirement above.
+How the project is worked on, also by AI agents, is in [`CLAUDE.md`](CLAUDE.md).
 
-**Conversation**
-- [ ] I-9 "Stop speaking" button and Esc: today only talking over the
-      avatar, typing or ending the call stops a reply.
-- [ ] New conversation / clear history (needs an app restart today);
-      configurable history length.
-- [ ] Use with speakers: a switch for barge-in, or muting the mic while the
-      avatar speaks.
-- [ ] Push-to-talk hotkey.
-- [ ] Visible mic level bar and input gain (level is only in a tooltip;
-      quiet speech is dropped with only a log line).
-- [ ] Output volume / mute.
-- [ ] Reply language, which would bring back the non-English voices (R-16
-      hides them): the reply must be in the voice's language, and
-      speech-to-text must understand it. Spanish, French, Italian, Portuguese
-      and Hindi text is phonemized well; espeak loses the tones of Mandarin
-      and cannot read kanji.
+### Project layout
 
-**Vision**
-- [ ] Sharing part of the screen; picture only on request.
+| Path | What it is |
+|---|---|
+| `scenes/`, `scripts/` | Godot client: UI, avatar framing, lipsync and idle motion, audio playback, settings, process supervisor. |
+| `assets/` | The two avatars (`man_v2.vrm`, `woman_v2.vrm`); the app icon and button icons in `icons/`. |
+| `addons/` | Vendored [godot-vrm](https://github.com/V-Sekai/godot-vrm) and MToon shader. |
+| `backend/` | Python backend (uv project): text-to-speech, microphone and VAD, speech-to-text, LLM client, screen and webcam capture, one WebSocket server. |
+| `tests/` | `run_tests.ps1` runs everything; Godot tests in `godot/`, Python tests in `backend/`. |
+| `docs/` | Pictures for the README. |
+| `requirements.json` | What the Setup page checks and downloads. |
+| `models/`, `bin/` | Model weights; llama.cpp and speech-to-text binaries (not in Git). |
+| `logs/`, `settings.json` | Logs, with the pid files in `logs/run/`, and user settings (not in Git). |
 
-**UI**
-- [ ] I-5 Longer transcript (24 lines now) with copy, save and clear.
-- [ ] I-6 A shape per light state on Setup, so status does not rely on colour alone.
-- [ ] UI scale, always-on-top without sharing, avatar
-      motion strength, "Open logs folder" button.
+### Services
 
-**Services and code**
-- [ ] One source of truth for ports, model paths (now in the Supervisor,
-      `paths.py` and `requirements.json`; tests compare them), context size
-      and TTS device. `TTS_PORT` changes only the backend; Godot has 8765 hard-coded.
-- [ ] An adopted service is not identified: any program on port 8765 counts.
-- [ ] I-2 `process_supervisor.gd`: `_llama_svc` reads model paths by argument
-      index and `build_llama_args` prunes logs as a side effect.
-- [ ] I-8 Smoke test of the exported build (see R-17), the least tested path.
-- [ ] I-12 `IdleDriver.avatar_paths` is still a list for one avatar.
+The app starts the backend and llama-server and stops both when it closes, which
+frees the graphics memory. A service you already started is adopted instead of
+started twice. llama-server is protected with a new random key at every start;
+to share one that you start yourself, set the same `LLAMA_API_KEY` in the
+environment of both.
 
-## Decided against
-- The preview's 30 fps is intentional (B-6).
-- Faster PCM conversion (B-18): measured at 2 ms per second of audio, not
-  worth more code. Reusing the preview texture (B-19): no sign it matters.
-- Remembering audio devices (R-21) and a status text line (R-20).
-- Hosted CI: the suite needs Windows, a GPU and the models.
-- Kept on purpose: the VRM5 viseme profile (plain VRM avatars) and the
-  backend's `speak` command (diagnostics: `tests/backend/speak_client.py`, live tests).
+To run the backend alone, for debugging (`ws://127.0.0.1:8765`):
 
-## Retired ids
-- R-10 (two avatars side by side, including the Ready Player Me `harry.glb`):
-  replaced by one avatar of the user's choice, R-16.
+```powershell
+uv run --project backend backend
+```
 
-## Tooling decisions (user-approved)
-- Kokoro via ONNX (not PyTorch); CUDA/cuDNN from the system PATH.
-  `onnxruntime-gpu` is a direct dependency (kokoro-onnx's `[gpu]` extra never
-  matches on Windows) and also provides the CPU provider. The plain
-  `onnxruntime` that kokoro-onnx asks for is excluded in `pyproject.toml`: it
-  installs over the GPU build and silently disables CUDA.
-- Lipsync from phoneme timings, not audio energy.
-- Godot 4.7.2 stable at `D:\Godot`.
-- Default voice `am_adam` (clear, warm); `am_michael` was too deep and often
-  hit the fp16 NaN bug.
-- Dependencies approved by the user: Pillow, `mss` (region capture),
-  `opencv-python` (webcam), `cv2-enumerate-cameras` (the cameras' names).
-- Windows only (taskkill, PowerShell, `.exe` paths, d3d12).
+And in a second window:
 
-## Running and testing
-    uv sync --project backend                    # backend environment
-    uv run --project backend backend         # backend alone, ws://127.0.0.1:8765
-    uv run --project backend python tests/backend/speak_client.py "Hello, world!"
-    powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
-The test runner covers pytest (incl. real-model tests), every headless
-Godot test in `tests/godot/`, and the live tests: the backend, whole spoken
-conversations with Qwen4 (`test_voice_live.py`) and the app with both
-services (`test_app_live.gd`), and the window and rendering in a real window.
-Groups that do not get in each other's way run at the same time. Per-test output goes to `logs/test/`. Model sources: see README.
+```powershell
+uv run --project backend python tests/backend/speak_client.py "Hello"
+```
+
+| Environment variable | Meaning |
+|---|---|
+| `TTS_MODEL`, `TTS_VOICES` | model paths |
+| `TTS_HOST`, `TTS_PORT` | address, `127.0.0.1` and `8765` by default; keep it loopback |
+| `ONNX_PROVIDER` | force one, for example `CPUExecutionProvider` |
+| `STT_DEVICE` | `cpu` moves speech-to-text off the GPU |
+| `TALKAVATAR_LOGS` | `0` = no log file; the app sets it from its settings |
+| `TALKAVATAR_NO_SPAWN` | `1` stops the app from starting the services |
+
+### Tests
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
+```
+
+This runs the backend tests (with the real models on the GPU), every headless
+Godot test, the live backend and llama-server tests, and the whole app holding a
+conversation: one PASS/FAIL line each, with the full output in `logs/test/`. The
+last line says whether it was the full suite. `-NoLive` skips the live tests,
+`-NoWindow` the one that opens the app briefly, `-Only <name>` runs a subset and
+`-List` shows what would run. Live tests are skipped while the app is running,
+because they need ports 8765 and 8080.
 
 Not covered by any test, so checked by hand: a real microphone, speakers and
-webcam, display scaling other than the test PC's, moving between monitors,
-a full download of the 22 GB model (its addresses and sizes were
-checked, the smaller downloads were done for real), and the exported build.
+webcam, display scaling other than the test PC's, moving between monitors, the
+full download of the models, and the exported exe.
+
+### Building the exe
+
+In Godot, install the export templates once (**Editor** > **Manage Export
+Templates**, version 4.7.2), then from the project folder, with your own path to
+Godot:
+
+```powershell
+New-Item -ItemType Directory -Force build; & "C:\Godot\Godot_v4.7.2-stable_win64_console.exe" --headless --path . --export-release Windows
+```
+
+This writes `build/AI Video Call.exe`, one file of about 160 MB with the avatars,
+the backend's source and the list of requirements inside. The models are not,
+because Windows starts no exe over 4 GB. At its first start it unpacks the backend
+beside itself, and its Setup page downloads the rest there.

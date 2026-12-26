@@ -1,46 +1,84 @@
+<div align="center">
+
+<img src="assets/icons/icon.svg" width="88" alt="">
+
 # AI Video Call
 
-A Windows desktop app (Godot 4.7) with a talking 3D avatar you have a
-real-time voice conversation with. Speak (or type); **Nemotron**
-speech-to-text writes down what you say, **Qwen4-35B-A3B** answers and can see
-your screen or webcam, **Kokoro** TTS speaks the reply and the avatar lipsyncs
-it. Everything runs locally on your GPU.
+**Real-time voice and video calls with a talking 3D avatar, running entirely on your own PC.**
 
+[![Release](https://img.shields.io/github/v/release/bentay85/AI-Video-Call?label=release)](https://github.com/bentay85/AI-Video-Call/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows%20x64-0078d4)
+![Godot 4.7.2](https://img.shields.io/badge/Godot-4.7.2-478cbf)
+
+[**Download**](https://github.com/bentay85/AI-Video-Call/releases/latest) ·
+[Setup](#setup) ·
+[Using the app](#using-the-app) ·
+[Design decisions](DEVLOG.md#design-decisions) ·
+[Troubleshooting](#troubleshooting)
+
+<img src="docs/images/call.png" width="900" alt="A call: the avatar answers a question, with the transcript beside it">
+
+</div>
+
+## Features
+
+- **Natural conversation.** Just talk. The avatar answers in about 0.8 seconds,
+  and you can interrupt it.
+- **It can see.** Turn on your camera, share your screen or a single window, or
+  drop in an image, and talk about it.
+- **Accurate lipsync.** The mouth follows the timing of every spoken sound.
+- **Private.** What you say, your camera and your screen never leave your PC.
+- **Yours to change.** Choose the avatar, its name and voice, and write your own
+  system prompt.
+- **Easy setup.** One page downloads and checks the models and everything else
+  that the app can install by itself.
+
+## How it works
+
+```mermaid
+flowchart LR
+    mic["Microphone"] --> vad["Silero VAD"]
+    vad --> stt["Nemotron<br/>speech-to-text"]
+    stt --> llm["Qwen4-35B-A3B<br/>language model"]
+    cam["Camera, screen<br/>or image"] --> llm
+    llm --> tts["Kokoro<br/>text-to-speech"]
+    tts --> avatar["3D avatar<br/>voice and lipsync"]
 ```
-mic ─► Silero VAD ─► Nemotron speech-to-text ─► Qwen4 (llama-server, text + image in)
-            backend (Python)      ┌─────────────────┘ streamed reply
-                                  ▼
-                   Kokoro TTS ─► PCM audio + viseme timings ─► Godot: playback + lipsync
-```
 
-What it does and why lives in [`REQUIREMENTS.md`](REQUIREMENTS.md); how the
-project is worked on lives in [`CLAUDE.md`](CLAUDE.md). The reasons
-behind the main choices are under [Design decisions](#design-decisions).
+| Model | Job | Runs on |
+|---|---|---|
+| Silero VAD 6.3 | notices when you speak | GPU |
+| Nemotron Speech Streaming EN 0.6B | speech-to-text (English) | GPU |
+| Qwen4-35B-A3B UD-IQ1_S | understands text and pictures, answers | GPU, its 11 GB engram in RAM |
+| Kokoro 82M, fp32 | text-to-speech | GPU |
 
-## Layout
+Together they peak at about 13.7 GB of graphics memory. The window and the avatar
+are made with Godot; a Python backend and llama.cpp run the models.
 
-| Path        | What it is |
-|-------------|------------|
-| `scenes/`, `scripts/` | Godot client: UI, avatar framing/lipsync/idle, audio playback, settings, process supervisor. |
-| `assets/`   | The two avatars (`man_v2.vrm`, `woman_v2.vrm`); the app icon and button icons in `icons/`. |
-| `addons/`   | Vendored [godot-vrm](https://github.com/V-Sekai/godot-vrm) + MToon shader. |
-| `backend/`      | The Python backend (uv project): Kokoro TTS, microphone + VAD, Nemotron speech-to-text, LLM client, desktop/webcam capture, one WebSocket server. |
-| `tests/run_tests.ps1` | Runs the whole suite. |
-| `tests/godot/` | Headless Godot tests, their mock client and HTTP stubs. |
-| `tests/backend/` | Python tests of the backend, and `speak_client.py` to try it by hand. |
-| `requirements.json` | What the Setup page checks and downloads. |
-| `models/`, `bin/` | Model weights; llama.cpp and speech-to-text binaries (**gitignored**, see Setup). |
-| `logs/`, `settings.json` | Run logs, with the pid files in `logs/run/`, and user settings (all gitignored). |
+## Requirements
+
+| | |
+|---|---|
+| **System** | Windows, 64-bit |
+| **Graphics card** | NVIDIA with 16 GB of memory (tested on an RTX 4060 Ti) |
+| **RAM** | 32 GB or more; the language model needs about 23 GB of it |
+| **Disk** | 30 GB free |
+| **Headphones** | with a microphone, or a separate one; through speakers the avatar hears itself and stops talking (there is no echo cancellation) |
+| **Internet** | for the setup only, about 25 GB of downloads |
 
 ## Setup
 
-You need a 64-bit Windows PC with an NVIDIA graphics card with 16 GB of memory
-(tested on an RTX 4060 Ti), 32 GB of RAM or more (the model needs about 23 GB of
-it) and 30 GB of free disk space for the downloads.
+There are two ways to run the app:
 
-Three things you install yourself; the app downloads the rest.
+| | [Option A: the release](#option-a-download-the-release) | [Option B: from source](#option-b-run-from-source-with-godot) |
+|---|---|---|
+| **For** | using the app | changing it, or trying the newest code |
+| **You install** | NVIDIA driver, CUDA, cuDNN | the same, and Git and Godot |
 
-### 1. NVIDIA driver, CUDA and cuDNN
+Steps 1 and 3 are the same for both. You do not need to install Python.
+
+### 1. Install the NVIDIA driver, CUDA and cuDNN
 
 1. **Driver**: version 621.24 or newer, from
    [nvidia.com/drivers](https://www.nvidia.com/drivers).
@@ -64,247 +102,117 @@ Three things you install yourself; the app downloads the rest.
    C:\Program Files\NVIDIA\CUDNN\v9.28\bin\13.5\x64
    ```
 
-   Restart Godot after a change: programs that are already open keep the old
-   PATH.
+   Programs that are already open keep the old PATH: restart the app, or Godot,
+   after a change.
 
-CUDA and cuDNN are for Kokoro (the voice) and Silero (noticing speech). Without
-them the app still works, but both run on the processor and replies start
-later. Qwen4 and Nemotron bring their own CUDA files.
+> [!NOTE]
+> CUDA and cuDNN are for Kokoro (the voice) and Silero (noticing speech). Without
+> them the app still works, but both run on the processor and replies start
+> later. Qwen4 and Nemotron bring their own CUDA files.
 
-### 2. Godot and the project
+### 2. Get the app
 
-1. Download **Godot 4.7.2**, the standard version (not .NET), from the
+#### Option A: download the release
+
+1. Download **AI.Video.Call.zip** from the
+   [latest release](https://github.com/bentay85/AI-Video-Call/releases/latest),
+   not one of the "Source code" files.
+2. Extract it to where you want to keep it, with 30 GB free. Not in Program
+   Files, which the app cannot write to.
+3. Start **AI Video Call.exe**. It is not signed, so Windows may warn about an
+   unknown publisher: choose **More info** > **Run anyway**.
+
+Go on with [step 3](#3-download-the-models).
+
+#### Option B: run from source with Godot
+
+1. Install [Git](https://git-scm.com/downloads/win).
+2. Download **Godot 4.7.2**, the standard version (not .NET), from the
    [Godot archive](https://godotengine.org/download/archive/4.7.2-stable/).
    There is no installer: unpack the zip anywhere.
-2. Get this project's folder. It can be anywhere, but choose the place before
-   the downloads: the Python packages have to be set up again after a move.
-3. Start Godot, choose **Import** and pick `project.godot` in that folder. The
-   first time, Godot takes a moment to import the avatars.
+3. Open PowerShell in the folder that should hold the project, and get the code:
 
-**There are no addons to download.** godot-vrm and the MToon shader are in
-`addons/` and already switched on.
+   ```powershell
+   git clone https://github.com/bentay85/AI-Video-Call.git
+   ```
 
-### 3. Let the app download the rest
+   Choose the place before the downloads: the Python packages have to be set up
+   again after a move.
+4. Start Godot, choose **Import** and pick `project.godot` in the new
+   `AI-Video-Call` folder. The first time, Godot takes a moment to import the
+   avatars. There are no addons to download: godot-vrm and the MToon shader
+   are in `addons/` and already switched on.
+5. Press **F5** (Run Project).
 
-Press **F5** (Run Project) in Godot. The **Setup** page opens and lists every
-dependency and model with a light: red = not downloaded, yellow = downloaded
-but not the latest (the version this app was tested with), green = ready.
-Press **Download all** (about 24 GB). It gets:
-
-- [uv](https://docs.astral.sh/uv/), and with it Python and the backend's
-  packages; you do not need to install Python
-- llama.cpp and the speech-to-text runtime
-- all the models below
-
-A download that was stopped goes on where it was. Everything goes into the
-project folder, except Python itself and the package cache, which uv keeps in
-your user folder. The driver and CUDA have a light, too, but their button only
-opens NVIDIA's website. Rest the mouse on an item to see where it comes from and
-where it goes; its license is one click away. The list, with pinned versions and
-checksums, is [`requirements.json`](requirements.json).
-
-When everything is green the models load by themselves, and **Start Video Call**
-lights up.
-
-| Model | Job | Runs on |
-|---|---|---|
-| Qwen4-35B-A3B UD-IQ1_S (`models/Qwen4-35B-A3B/`) | understands text and pictures, answers | GPU, its 11 GB engram in RAM |
-| Nemotron Speech Streaming EN 0.6B (`models/nemotron-stt/`) | speech-to-text (English) | GPU |
-| Kokoro 82M, fp32 (`models/kokoro/`) | text-to-speech | GPU |
-| Silero VAD 6.3 (`models/silero-vad/`) | notices when you speak | GPU |
-
-Together they peak at about 13.7 GB of VRAM; the budget is in
-[`REQUIREMENTS.md`](REQUIREMENTS.md).
-
-## Running
-
-Press **F5** in Godot, or start it without the editor, from the project folder
-(with your own path to Godot):
+Once Godot has imported the project, you can also start the app without the
+editor. From the project folder, with your own path to Godot:
 
 ```powershell
-& "D:\Godot\Godot_v4.7.2-stable_win64.exe" --path .
+& "C:\Godot\Godot_v4.7.2-stable_win64.exe" --path .
 ```
 
-The **Setup** page loads the models by itself once everything is there: it
-starts the backend and llama-server, which load everything into VRAM. Then
-press **Start Video Call** to open the **Chat** page. Closing the app stops both
-services (VRAM is released). A service you already started is adopted instead
-of started twice. The app protects llama-server with a new random key at every
-start; to share one that you start yourself, set the same `LLAMA_API_KEY` in the
-environment of both. Each model's row then says where it really runs (graphics
-card, processor or RAM), and a model that fell back to the processor is marked.
+To get the newest code later, close the app and run `git pull` in the project
+folder.
 
-- On the Setup page choose how to join: your name, muted or not, with or
-  without your camera, and which camera, microphone and speakers to use.
-  Nothing has to be loaded for that. If loading fails, the start button reads
-  **Try again**. Your name and which camera are
-  remembered, the rest is for this run only.
-- **Avatar** on the same page: **Name** is what the avatar is called (John or
-  Jane until you change it), **Gender** picks the male or female avatar, and
-  **Voice** lists matching American and British voices. All stay for the whole call; to change
-  them, end the call.
-- The microphone is on: just talk, and the avatar answers. **Mute** (in the bar
-  at the bottom) closes the microphone.
-  Talking over it interrupts it. **Wear headphones**: there is no echo
-  cancellation.
-- **Transcript** shows or hides the conversation in writing and a text box,
-  which works with the microphone open or not. Send with the arrow button or
-  Enter. Drag the panel's left edge to change its width. Drop an
-  image on the window to attach it to your next message; it stays until the
-  avatar has answered.
-- **Camera** and **Share screen** let the avatar see you or the whole monitor
-  the app is on. To share one window only, choose it under **Settings** >
-  **General** > **Share** first. Windows lying over it are not in the picture,
-  but it must not be minimised. The picture is taken while you speak, the camera's also when
-  you send a typed message. With both on it sees the screen.
-  While you share, the app is a small
-  window that stays on top and is not in the pictures; **Stop sharing** brings
-  the full window back.
-- **End call** goes back to the Setup page with the models still loaded; the
-  next call is a new conversation.
-- **Settings** opens a box on both pages, with a page for each model: Qwen4
-  (system prompt, sampling), Nemotron (graphics card or processor,
-  punctuation), Kokoro (speaking speed) and Silero (when you count as speaking,
-  and as done), and one to switch on logs. In a call it also has your name, microphone and speakers,
-  and what to share.
-- **System prompt** (in the settings, under Qwen4) says who the avatar is; its
-  name is added by itself. Edit it and press **Update**; the next turn uses it.
-- Settings are explained in their tooltips and saved to
-  `settings.json`; microphone and speakers always start on the system
-  default.
+### 3. Download the models
 
-Backend alone (debugging): `uv run --project backend backend`
-(`ws://127.0.0.1:8765`), then `uv run --project backend python tests/backend/speak_client.py "Hello"`.
+<img src="docs/images/setup.png" width="760" alt="The Setup page with everything downloaded and loaded">
 
-Backend environment variables: `TTS_MODEL`, `TTS_VOICES` (model paths),
-`TTS_HOST` (default `127.0.0.1`; keep it loopback), `TTS_PORT` (8765),
-`ONNX_PROVIDER` (force e.g. `CPUExecutionProvider`), `STT_DEVICE` (`cpu` moves
-speech-to-text off the GPU), `TALKAVATAR_LOGS` (`0` = no log file; the app sets
-it from its settings). `TALKAVATAR_NO_SPAWN=1`
-stops the app from starting the services.
+The app opens on its **Setup** page, which lists every dependency and model with
+a light: red = not downloaded, yellow = downloaded but not the version this app
+was tested with, green = ready.
 
-## Building the exe
+1. Press **Download all**. It gets [uv](https://docs.astral.sh/uv/) (and with it
+   Python and the backend's packages), llama.cpp, the speech-to-text runtime and
+   all the models. A download that was stopped goes on where it was.
+2. When everything is green the models load by themselves.
+3. Press **Start Video Call**.
 
-The app exports to one exe of about 160 MB. In Godot, install the export
-templates once (**Editor** > **Manage Export Templates**, version 4.7.2), then
-from the project folder:
+Everything goes into the app's own folder, except Python itself and the package
+cache, which uv keeps in your user folder. The driver and CUDA have a light, too,
+but their button only opens NVIDIA's website. Rest the mouse on an item to see
+where it comes from and where it goes; its license is one click away. The list,
+with pinned versions and checksums, is [`requirements.json`](requirements.json).
 
-```powershell
-New-Item -ItemType Directory -Force build; & "D:\Godot\Godot_v4.7.2-stable_win64_console.exe" --headless --path . --export-release Windows
-```
+## Using the app
 
-This writes `build/AI Video Call.exe`. Avatars, backend source and the list of
-requirements are inside; the models are not, because Windows starts no exe over
-4 GB. Put the exe in a folder of its own (not Program Files, which it cannot
-write to) and start it: it unpacks the backend beside itself, and its Setup page
-downloads the rest (about 24 GB) there. Whoever uses it needs neither Godot nor
-Python, but does need NVIDIA's driver, and CUDA and cuDNN for fast speech.
-The exe is not signed, so Windows may warn about it at the first start.
+> [!TIP]
+> **Wear headphones.** There is no echo cancellation, so the avatar could hear
+> itself through your speakers.
 
-## Design decisions
+### Before the call
 
-The goal behind most of these is a natural conversation: people leave about
-0.2 s between turns, and a pause of more than 2 s begins to feel wrong. The
-app answers in about 0.8 s. Numbers here were measured on an RTX 4060 Ti 16 GB;
-[`REQUIREMENTS.md`](REQUIREMENTS.md) has the exact behavior.
+- **Audio and video**: your name, muted or not, with or without your camera, and
+  which camera, microphone and speakers to use. Your name and the camera are
+  remembered; the rest is for this run only.
+- **Avatar**: **Name** is what the avatar is called (John or Jane until you
+  change it), **Gender** picks the male or female avatar, and **Voice** lists
+  matching American and British voices. All stay for the whole call.
 
-### Answering quickly
+### In the call
 
-**A picture every second while you speak, not one when you stop.** Qwen4 needs
-time to read a picture. Taking it at the end of your turn put all of that into
-the silence before the reply. Now the reading happens while you are still
-talking. What the model gets is still one recent picture, not a video: each
-one replaces the one before, and only the latest is used for the answer.
+- **Talk.** The microphone is on: just speak, and talk over the avatar to
+  interrupt it. **Mute** closes the microphone.
+- **Transcript** shows the conversation in writing and a text box, which works
+  with the microphone open or not. Drag the panel's left edge to change its width.
+- **Camera** and **Share screen** let the avatar see you or the whole monitor the
+  app is on. To share one window only, choose it first under **Settings** >
+  **General** > **Share**; it must not be minimised. With both on, the avatar
+  sees the screen. While you share, the app is a small window that stays on top
+  and is not in the pictures; **Stop sharing** brings the full window back.
+- **Drop an image** on the window to attach it to your next message. It stays
+  until the avatar has answered.
+- **End call** goes back to the Setup page with the models still loaded. The next
+  call is a new conversation.
 
-| Average | One picture at the end | One every second |
-|---|---|---|
-| Camera: until the avatar speaks | 1.43 s | 0.89 s |
-| Shared screen: until the avatar speaks | 2.06 s | 0.76 s |
+### Settings
 
-(17 turns before, 5 after. The pause that ends a turn went from 0.5 to 0.2 s
-at the same time, so 0.3 s of the gain comes from that.)
+**Settings** has a page for each model, one to switch on logs and, in a call, one
+for your name, microphone, speakers and what to share. Every setting is explained
+in its tooltip and saved to `settings.json`.
 
-The price is GPU work for pictures that are never used, and an answer about
-what was visible up to a second or so before you stopped. That is why pictures are only
-read while you speak or type, and no new one is started once you pause: it
-would be in the way of the reply.
-
-**The picture is a message of its own, in front of your words.** llama-server
-can continue this model only from the start of the last message. With picture
-and words in one message, it read the picture again although it already had it.
-The note that says what the picture is ("the user, from their webcam") stands
-before the picture: next to the words, the model claimed to see nothing in 5
-of 60 tries, this way in none.
-
-**Only the latest picture is kept.** The model gets the last 6 turns as text,
-with a note where a picture was. Old pictures would fill the context of 8,192
-tokens.
-
-**Pictures have 0.5 megapixels.** Fewer pixels are read faster. Small text on
-a shared screen may need more: **Picture size** under Qwen4 in the settings.
-
-**A dropped image stops the camera and screen pictures** until the avatar
-answers it. You are asking about that image, and a newer picture would replace
-it. It is not used up by a pause in mid-sentence, a cough or a failed reply.
-
-**The conversation is read ahead, too.** While you speak or type, the model
-reads what was said so far, so only your new words are left. It also keeps the
-GPU awake, which slows down after a second or two without work.
-
-**0.2 s of silence ends your turn.** Every reply waits for this. A short wait
-can cut in when you pause to think, but nothing is lost: talk on, and the
-first half goes to the model together with the rest. The pause can be
-made longer under Silero in the settings.
-
-**Speech starts with the first sentence.** Kokoro gets every sentence as soon
-as it is complete, while Qwen4 writes the next one. Whole sentences, because
-Kokoro needs them for a natural melody. The model is asked for a short first one.
-
-**Speech goes first on the GPU.** Qwen4 kept the GPU so busy that a sentence
-took Kokoro 1.05 s. With llama-server in Windows' lowest GPU priority it takes
-0.2 s, and Qwen4 writes only 5% slower.
-
-### Models
-
-**Separate models instead of one that does everything.** Qwen4 sees pictures
-but takes no audio, so Nemotron writes down what you say (about 20 ms). The
-parts can be tuned and replaced one by one.
-
-**Kokoro for the voice.** It reports when each sound is spoken, which is what
-drives the mouth, and it is small and fast. More expressive voices exist; they
-would need a second model to find those times.
-
-**Everything on the GPU except the Qwen4 engram.** At 11 GB the engram does
-not fit beside the rest in 16 GB. Silero would run
-as well on the processor; it is on the GPU to keep to that one exception.
-
-**Only American and British voices.** Kokoro's other voices read English by
-the spelling rules of their own language and mispronounce it.
-
-### Privacy and safety
-
-**Everything runs on your PC.** What you say, your camera and your screen are not
-sent to any online service. Camera and screen sharing are off when a call starts,
-unless you switch the camera on yourself on the Setup page. Logs, which contain
-the conversation, are only written if you ask for them.
-
-**Both services accept connections from this PC only.** Web pages in your browser
-could still reach them, so the backend refuses connections from
-web pages and llama-server needs a key that is new at every start.
-
-## Testing
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
-```
-
-Runs the backend pytest suite (real models on the GPU included), every
-headless Godot test in `tests/godot/`, the live backend and
-llama-server tests, and the whole app holding a conversation; one PASS/FAIL line each, full output per test in
-`logs/test/`. `-NoLive` skips the live tests, `-Only <name>` runs a subset,
-`-NoWindow` skips the one that opens the app briefly, `-List` shows what would run.
-The last line says whether it was the full suite.
-Live tests are skipped while the app is running (they need ports 8765/8080).
+The **system prompt** (under Qwen4) says who the avatar is; its name is added by
+itself. Edit it and press **Update**; the next turn uses it.
 
 ## Troubleshooting
 
@@ -325,6 +233,13 @@ want to keep before you start the app again.
 - **VRAM still in use after a crash**: the next start reaps the old
   processes (pid files in `logs/run/`).
 - **Silent audio for some voices**: use the fp32 Kokoro model.
+
+## Development
+
+[`DEVLOG.md`](DEVLOG.md) has the [design decisions](DEVLOG.md#design-decisions),
+everything the app does and why, and [how to develop, test and build
+it](DEVLOG.md#development). How AI agents work on the project is in
+[`CLAUDE.md`](CLAUDE.md).
 
 ## Credits
 

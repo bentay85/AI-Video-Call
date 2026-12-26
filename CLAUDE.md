@@ -1,18 +1,18 @@
 # CLAUDE.md
 
 How agents must work in this repo. **What the project must do lives only in
-`REQUIREMENTS.md`.** Split rule: REQUIREMENTS.md = what the project does;
+`DEVLOG.md`.** Split rule: DEVLOG.md = what the project does;
 CLAUDE.md = how the agent works. Do not duplicate content between them.
 
-## Requirements file: REQUIREMENTS.md (IMPORTANT)
-`REQUIREMENTS.md` is the living record of every requirement (features and
-behavior only).
+## Requirements file: DEVLOG.md (IMPORTANT)
+`DEVLOG.md` is the living record of every requirement (features and
+behavior only). It also holds the design decisions and the development guide.
 
 - Read it before working on a feature; it explains *why* each piece exists.
 - **Requirements first, code second.** Whenever the user states a new
   requirement or asks to change anything: first make sure you understand it
   (ask if it is unclear, see **Ground rules**), then write it into
-  `REQUIREMENTS.md`, and only then start the implementation. Add new entries
+  `DEVLOG.md`, and only then start the implementation. Add new entries
   or update existing ones; never leave contradictions in the file. If the
   implementation turns out differently, correct the entry.
 - A new or changed item is `[ ]`. **Check it off (`[x]`) only after its tests
@@ -25,11 +25,11 @@ behavior only).
 ## Ground rules (IMPORTANT)
 - **Raise doubts and suggest better options on the big things.** Ask the user
   before building when a request is ambiguous, accidentally conflicts with
-  `REQUIREMENTS.md`, involves an architectural choice or a new dependency, is hard to reverse, or
+  `DEVLOG.md`, involves an architectural choice or a new dependency, is hard to reverse, or
   you know a clearly better method than the one requested. Keep it short: say
   what you would do instead and why, and let the user decide. Do not silently
   guess, and do not silently swap in your own approach. If the user is deliberately changing a
-  requirement, don't ask; just amend `REQUIREMENTS.md`.
+  requirement, don't ask; just amend `DEVLOG.md`.
 - **For minor, easily reversible details, decide yourself** and mention the
   choice in your summary. Don't turn small tasks into a back-and-forth.
 - **Prefer an existing, well-tested library over hand-rolled code** when it is
@@ -46,7 +46,7 @@ behavior only).
   run, nor "test" for a commit; if the tests have not run since the last
   change, say so when committing.
 - **One unit of work = one commit.** A unit is a complete implementation or bug
-  fix **together with its tests and its `REQUIREMENTS.md` update**, its items
+  fix **together with its tests and its `DEVLOG.md` update**, its items
   still `[ ]`. If its tests have passed, check them off right after, in a
   small commit of their own; the user's "commit" covers both. Several
   units may wait uncommitted; commit them separately where they can be told

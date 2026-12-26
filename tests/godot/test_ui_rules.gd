@@ -1,5 +1,5 @@
 extends SceneTree
-# Headless test for the UI rules in REQUIREMENTS.md that no feature test
+# Headless test for the UI rules in DEVLOG.md that no feature test
 # owns: project setup (R-1), every setting explained in its tooltip and no
 # status text line (R-20), no control on top of another or cut off, at the
 # minimum window size too (R-20, R-21), device names and the Bluetooth
