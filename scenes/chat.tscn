@@ -1,0 +1,342 @@
+[gd_scene load_steps=14 format=3]
+
+[ext_resource type="Script" path="res://scripts/avatar_framing.gd" id="2_framing"]
+[ext_resource type="Script" path="res://scripts/chat.gd" id="3_main"]
+[ext_resource type="Script" path="res://scripts/tts_client.gd" id="4_tts"]
+[ext_resource type="Script" path="res://scripts/viseme_driver.gd" id="5_visemes"]
+[ext_resource type="Script" path="res://scripts/idle_driver.gd" id="6_idle"]
+[ext_resource type="Script" path="res://scripts/process_supervisor.gd" id="7_supervisor"]
+[ext_resource type="Script" path="res://scripts/arm_pose.gd" id="8_armpose"]
+[ext_resource type="Script" path="res://scripts/ui/side_grip.gd" id="9_grip"]
+[ext_resource type="Texture2D" path="res://assets/icons/send.svg" id="10_send"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_1"]
+sky_top_color = Color(0.45, 0.5, 0.58, 1)
+sky_horizon_color = Color(0.75, 0.72, 0.68, 1)
+ground_bottom_color = Color(0.5, 0.49, 0.48, 1)
+ground_curve = 0.15
+ground_horizon_color = Color(0.75, 0.72, 0.68, 1)
+
+[sub_resource type="Sky" id="Sky_1"]
+sky_material = SubResource("ProceduralSkyMaterial_1")
+
+[sub_resource type="Environment" id="Environment_1"]
+background_mode = 2
+sky = SubResource("Sky_1")
+ambient_light_source = 3
+tonemap_mode = 2
+
+[sub_resource type="AudioStreamGenerator" id="AudioStreamGenerator_1"]
+mix_rate_mode = 2
+mix_rate = 24000.0
+buffer_length = 8.0
+
+[node name="Chat" type="Node3D"]
+script = ExtResource("3_main")
+
+[node name="Camera3D" type="Camera3D" parent="."]
+script = ExtResource("2_framing")
+fov = 35.0
+
+[node name="KeyLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.675725, 0.571712, -0.46534, 0, 0.631266, 0.775567, 0.737154, -0.52407, 0.426562, 0, 2, 0)
+light_energy = 1.0
+shadow_enabled = true
+
+[node name="FillLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.675725, -0.571712, 0.46534, 0, 0.631266, 0.775567, -0.737154, -0.52407, 0.426562, 0, 2, 0)
+light_energy = 0.85
+shadow_enabled = false
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_1")
+
+[node name="VoicePlayer" type="AudioStreamPlayer" parent="."]
+stream = SubResource("AudioStreamGenerator_1")
+
+[node name="Tts" type="Node" parent="."]
+script = ExtResource("4_tts")
+
+[node name="Supervisor" type="Node" parent="."]
+script = ExtResource("7_supervisor")
+
+[node name="Visemes" type="Node" parent="."]
+script = ExtResource("5_visemes")
+profile = 1
+
+[node name="Idle" type="Node" parent="."]
+script = ExtResource("6_idle")
+
+[node name="ArmPose" type="Node" parent="."]
+script = ExtResource("8_armpose")
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="Root" type="Control" parent="UI"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="Notice" type="PanelContainer" parent="UI/Root"]
+visible = false
+theme_type_variation = &"Notice"
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_top = -144.0
+offset_bottom = -100.0
+grow_vertical = 0
+mouse_filter = 2
+
+[node name="Label" type="Label" parent="UI/Root/Notice"]
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="PreviewBox" type="Control" parent="UI/Root"]
+visible = false
+mouse_filter = 2
+
+[node name="PreviewBg" type="ColorRect" parent="UI/Root/PreviewBox"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+color = Color(0.2, 0.231, 0.278, 1)
+
+[node name="PreviewImage" type="TextureRect" parent="UI/Root/PreviewBox"]
+visible = false
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 2.0
+offset_top = 2.0
+offset_right = -2.0
+offset_bottom = -2.0
+expand_mode = 1
+stretch_mode = 5
+
+[node name="PreviewText" type="Label" parent="UI/Root/PreviewBox"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+clip_text = true
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 3
+mouse_filter = 2
+
+[node name="SelfView" type="Control" parent="UI/Root"]
+visible = false
+mouse_filter = 2
+
+[node name="PreviewBg" type="ColorRect" parent="UI/Root/SelfView"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+color = Color(0.2, 0.231, 0.278, 1)
+
+[node name="PreviewImage" type="TextureRect" parent="UI/Root/SelfView"]
+visible = false
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 2.0
+offset_top = 2.0
+offset_right = -2.0
+offset_bottom = -2.0
+expand_mode = 1
+flip_h = true
+stretch_mode = 5
+
+[node name="PreviewText" type="Label" parent="UI/Root/SelfView"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+clip_text = true
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 3
+mouse_filter = 2
+
+[node name="RightPanelBg" type="ColorRect" parent="UI/Root"]
+visible = false
+offset_top = 0.0
+offset_bottom = -88.0
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -280.0
+anchor_bottom = 1.0
+grow_horizontal = 0
+grow_vertical = 2
+color = Color(0.106, 0.122, 0.149, 1)
+
+[node name="RightBorderBg" type="ColorRect" parent="UI/Root"]
+visible = false
+offset_top = 0.0
+offset_bottom = -88.0
+anchor_left = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -280.0
+offset_right = -279.0
+color = Color(0.2, 0.231, 0.278, 1)
+mouse_filter = 2
+
+[node name="RightPanel" type="VBoxContainer" parent="UI/Root"]
+visible = false
+offset_top = 12.0
+offset_bottom = -100.0
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -268.0
+offset_right = -12.0
+anchor_bottom = 1.0
+theme_override_constants/separation = 8
+
+[node name="Transcript" type="RichTextLabel" parent="UI/Root/RightPanel"]
+size_flags_vertical = 3
+bbcode_enabled = true
+scroll_following = true
+theme_override_constants/line_separation = 4
+text = "[color=#9aa]Conversation[/color]"
+
+[node name="AttachmentRow" type="HBoxContainer" parent="UI/Root/RightPanel"]
+theme_override_constants/separation = 8
+
+[node name="AttachmentLabel" type="Label" parent="UI/Root/RightPanel/AttachmentRow"]
+size_flags_horizontal = 3
+visible = false
+clip_text = true
+text_overrun_behavior = 3
+text = "Image attached"
+tooltip_text = "This image goes with your next message, spoken or typed, in place of the desktop or webcam picture"
+
+[node name="ClearAttach" type="Button" parent="UI/Root/RightPanel/AttachmentRow"]
+visible = false
+text = "Remove"
+tooltip_text = "Remove the attached image"
+
+[node name="InputRow" type="HBoxContainer" parent="UI/Root/RightPanel"]
+theme_override_constants/separation = 6
+
+[node name="TextInput" type="LineEdit" parent="UI/Root/RightPanel/InputRow"]
+custom_minimum_size = Vector2(0, 32)
+size_flags_horizontal = 3
+placeholder_text = "Type a message"
+
+[node name="Send" type="Button" parent="UI/Root/RightPanel/InputRow"]
+custom_minimum_size = Vector2(40, 32)
+theme_type_variation = &"PrimaryButton"
+icon = ExtResource("10_send")
+icon_alignment = 1
+tooltip_text = "Send"
+
+[node name="TranscriptGrip" type="Control" parent="UI/Root"]
+visible = false
+anchor_left = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -284.0
+offset_right = -276.0
+offset_bottom = -88.0
+script = ExtResource("9_grip")
+
+[node name="BarBg" type="ColorRect" parent="UI/Root"]
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_top = -88.0
+color = Color(0.078, 0.09, 0.11, 1)
+
+[node name="Bar" type="HBoxContainer" parent="UI/Root/BarBg"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_top = 10.0
+offset_bottom = -8.0
+alignment = 1
+theme_override_constants/separation = 8
+
+[node name="Mic" type="VBoxContainer" parent="UI/Root/BarBg/Bar"]
+custom_minimum_size = Vector2(88, 0)
+theme_override_constants/separation = 4
+
+[node name="Button" type="Button" parent="UI/Root/BarBg/Bar/Mic"]
+custom_minimum_size = Vector2(48, 46)
+size_flags_horizontal = 4
+theme_type_variation = &"RoundButton"
+icon_alignment = 1
+
+[node name="Label" type="Label" parent="UI/Root/BarBg/Bar/Mic"]
+theme_override_font_sizes/font_size = 12
+horizontal_alignment = 1
+text = "Mic"
+
+[node name="Camera" type="VBoxContainer" parent="UI/Root/BarBg/Bar"]
+custom_minimum_size = Vector2(88, 0)
+theme_override_constants/separation = 4
+
+[node name="Button" type="Button" parent="UI/Root/BarBg/Bar/Camera"]
+custom_minimum_size = Vector2(48, 46)
+size_flags_horizontal = 4
+theme_type_variation = &"RoundButton"
+icon_alignment = 1
+
+[node name="Label" type="Label" parent="UI/Root/BarBg/Bar/Camera"]
+theme_override_font_sizes/font_size = 12
+horizontal_alignment = 1
+text = "Camera"
+
+[node name="Share" type="VBoxContainer" parent="UI/Root/BarBg/Bar"]
+custom_minimum_size = Vector2(88, 0)
+theme_override_constants/separation = 4
+
+[node name="Button" type="Button" parent="UI/Root/BarBg/Bar/Share"]
+custom_minimum_size = Vector2(48, 46)
+size_flags_horizontal = 4
+theme_type_variation = &"RoundButton"
+icon_alignment = 1
+
+[node name="Label" type="Label" parent="UI/Root/BarBg/Bar/Share"]
+theme_override_font_sizes/font_size = 12
+horizontal_alignment = 1
+text = "Share"
+
+[node name="Transcript" type="VBoxContainer" parent="UI/Root/BarBg/Bar"]
+custom_minimum_size = Vector2(88, 0)
+theme_override_constants/separation = 4
+
+[node name="Button" type="Button" parent="UI/Root/BarBg/Bar/Transcript"]
+custom_minimum_size = Vector2(48, 46)
+size_flags_horizontal = 4
+theme_type_variation = &"RoundButton"
+icon_alignment = 1
+
+[node name="Label" type="Label" parent="UI/Root/BarBg/Bar/Transcript"]
+theme_override_font_sizes/font_size = 12
+horizontal_alignment = 1
+text = "Transcript"
+
+[node name="Settings" type="VBoxContainer" parent="UI/Root/BarBg/Bar"]
+custom_minimum_size = Vector2(88, 0)
+theme_override_constants/separation = 4
+
+[node name="Button" type="Button" parent="UI/Root/BarBg/Bar/Settings"]
+custom_minimum_size = Vector2(48, 46)
+size_flags_horizontal = 4
+theme_type_variation = &"RoundButton"
+icon_alignment = 1
+
+[node name="Label" type="Label" parent="UI/Root/BarBg/Bar/Settings"]
+theme_override_font_sizes/font_size = 12
+horizontal_alignment = 1
+text = "Settings"
+
+[node name="End" type="VBoxContainer" parent="UI/Root/BarBg/Bar"]
+custom_minimum_size = Vector2(112, 0)
+theme_override_constants/separation = 4
+
+[node name="Button" type="Button" parent="UI/Root/BarBg/Bar/End"]
+custom_minimum_size = Vector2(72, 46)
+size_flags_horizontal = 4
+theme_type_variation = &"RoundOff"
+icon_alignment = 1
+
+[node name="Label" type="Label" parent="UI/Root/BarBg/Bar/End"]
+theme_override_font_sizes/font_size = 12
+horizontal_alignment = 1
+text = "End call"

@@ -1,0 +1,42 @@
+[project]
+name = "backend"
+version = "0.1.0"
+description = "Local backend of the talking-avatar app: speech in and out, camera and screen, the conversation with the LLM, over one WebSocket"
+requires-python = ">=3.12"
+dependencies = [
+    "cv2-enumerate-cameras>=1.4.0",
+    "kokoro-onnx>=0.6.1",
+    "mss>=10.2.0",
+    "onnxruntime-gpu>=1.20.1",
+    "opencv-python>=5.1.0.95",
+    "pillow>=13.0.0",
+    "sounddevice>=0.5.6",
+    "websockets>=17.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+# kokoro-onnx's [gpu] extra is dead on Windows x64: its marker tests
+# platform_machine == 'x86_64', but pip/uv report 'AMD64'. We depend on
+# onnxruntime-gpu directly; it also ships the CPU provider (R-3 fallback).
+# The plain onnxruntime wheel that kokoro-onnx asks for must stay out: both
+# wheels install into the same folder, the last one wins, and when that was
+# the plain one the backend ran on the CPU with no error. The impossible
+# marker below drops it from the resolution.
+[tool.uv]
+override-dependencies = ["onnxruntime; sys_platform == 'never'"]
+
+[project.scripts]
+backend = "src:main"
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13.0"]
+build-backend = "uv_build"
+
+# The package is the folder src/ itself.
+[tool.uv.build-backend]
+module-root = ""
+module-name = "src"

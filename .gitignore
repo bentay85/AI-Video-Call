@@ -1,0 +1,26 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# Python backend
+.venv/
+__pycache__/
+
+# Runtime logs (with the pid files of R-15 in logs/run/) and downloaded model weights
+logs/
+models/
+
+# User settings (R-12: voice, mic, prompt, sampling, VAD thresholds)
+settings.json
+
+# llama.cpp server binaries (downloaded into bin/)
+bin/
+
+# Reference application checkout (previous speech2speech_ai project, not ours)
+ref/
+
+# speak_client.py default audio output
+tts_test_output.wav
+
+# The exported app (R-17), and what it unpacks beside itself when run there
+build/

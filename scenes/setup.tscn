@@ -1,0 +1,325 @@
+[gd_scene load_steps=7 format=3]
+
+[ext_resource type="Script" path="res://scripts/setup.gd" id="1_setup"]
+[ext_resource type="Script" path="res://scripts/setup/installer.gd" id="2_installer"]
+[ext_resource type="Script" path="res://scripts/ui/call_card.gd" id="3_call"]
+[ext_resource type="Script" path="res://scripts/ui/avatar_card.gd" id="4_avatar"]
+[ext_resource type="Texture2D" path="res://assets/icons/settings.svg" id="5_settings"]
+
+[sub_resource type="AudioStreamGenerator" id="AudioStreamGenerator_1"]
+mix_rate_mode = 2
+mix_rate = 24000.0
+
+[node name="Setup" type="Control"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_setup")
+
+[node name="Installer" type="Node" parent="."]
+script = ExtResource("2_installer")
+
+[node name="Bg" type="ColorRect" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.078, 0.09, 0.11, 1)
+
+[node name="Margin" type="MarginContainer" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/margin_left = 24
+theme_override_constants/margin_top = 20
+theme_override_constants/margin_right = 24
+theme_override_constants/margin_bottom = 20
+
+[node name="Page" type="VBoxContainer" parent="Margin"]
+theme_override_constants/separation = 14
+
+[node name="Header" type="HBoxContainer" parent="Margin/Page"]
+
+[node name="Titles" type="VBoxContainer" parent="Margin/Page/Header"]
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="Margin/Page/Header/Titles"]
+theme_type_variation = &"Heading"
+theme_override_font_sizes/font_size = 22
+text = "Setup"
+
+[node name="Intro" type="Label" parent="Margin/Page/Header/Titles"]
+theme_type_variation = &"Dim"
+text = "Everything runs on this PC. Point at an item for details."
+autowrap_mode = 3
+
+[node name="SettingsButton" type="Button" parent="Margin/Page/Header"]
+custom_minimum_size = Vector2(0, 38)
+size_flags_vertical = 4
+text = "Settings"
+icon = ExtResource("5_settings")
+tooltip_text = "Settings of the models: Qwen4, Nemotron, Kokoro and Silero. Click again to close"
+
+[node name="Scroll" type="ScrollContainer" parent="Margin/Page"]
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="Columns" type="BoxContainer" parent="Margin/Page/Scroll"]
+size_flags_horizontal = 3
+theme_override_constants/separation = 14
+
+[node name="List" type="VBoxContainer" parent="Margin/Page/Scroll/Columns"]
+size_flags_horizontal = 3
+theme_override_constants/separation = 14
+
+[node name="Side" type="VBoxContainer" parent="Margin/Page/Scroll/Columns"]
+custom_minimum_size = Vector2(360, 0)
+theme_override_constants/separation = 14
+
+[node name="Call" type="PanelContainer" parent="Margin/Page/Scroll/Columns/Side"]
+theme_type_variation = &"Card"
+script = ExtResource("3_call")
+
+[node name="VoicePlayer" type="AudioStreamPlayer" parent="Margin/Page/Scroll/Columns/Side/Call"]
+stream = SubResource("AudioStreamGenerator_1")
+
+[node name="Lines" type="VBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call"]
+theme_override_constants/separation = 6
+
+[node name="Title" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines"]
+theme_type_variation = &"Heading"
+theme_override_font_sizes/font_size = 15
+text = "Audio and video"
+
+[node name="Row" type="BoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines"]
+theme_override_constants/separation = 10
+
+[node name="Tile" type="ColorRect" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row"]
+custom_minimum_size = Vector2(172, 97)
+size_flags_horizontal = 4
+size_flags_vertical = 4
+color = Color(0.149, 0.173, 0.212, 1)
+
+[node name="SelfView" type="Control" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Tile"]
+visible = false
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+
+[node name="PreviewBg" type="ColorRect" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Tile/SelfView"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+color = Color(0.2, 0.231, 0.278, 1)
+
+[node name="PreviewImage" type="TextureRect" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Tile/SelfView"]
+visible = false
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 2.0
+offset_top = 2.0
+offset_right = -2.0
+offset_bottom = -2.0
+expand_mode = 1
+flip_h = true
+stretch_mode = 5
+
+[node name="PreviewText" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Tile/SelfView"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+clip_text = true
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 3
+mouse_filter = 2
+
+[node name="Buttons" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row"]
+size_flags_vertical = 4
+theme_override_constants/separation = 10
+alignment = 1
+
+[node name="Mic" type="VBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Buttons"]
+custom_minimum_size = Vector2(80, 0)
+size_flags_vertical = 4
+theme_override_constants/separation = 4
+
+[node name="Button" type="Button" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Buttons/Mic"]
+custom_minimum_size = Vector2(48, 46)
+size_flags_horizontal = 4
+theme_type_variation = &"RoundButton"
+icon_alignment = 1
+
+[node name="Label" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Buttons/Mic"]
+theme_override_font_sizes/font_size = 12
+horizontal_alignment = 1
+
+[node name="Camera" type="VBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Buttons"]
+custom_minimum_size = Vector2(80, 0)
+size_flags_vertical = 4
+theme_override_constants/separation = 4
+
+[node name="Button" type="Button" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Buttons/Camera"]
+custom_minimum_size = Vector2(48, 46)
+size_flags_horizontal = 4
+theme_type_variation = &"RoundButton"
+icon_alignment = 1
+
+[node name="Label" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Buttons/Camera"]
+theme_override_font_sizes/font_size = 12
+horizontal_alignment = 1
+
+[node name="Devices" type="VBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row"]
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/separation = 8
+
+[node name="NameRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices"]
+theme_override_constants/separation = 8
+
+[node name="NameLabel" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/NameRow"]
+custom_minimum_size = Vector2(84, 0)
+text = "Your name"
+
+[node name="NameEdit" type="LineEdit" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/NameRow"]
+custom_minimum_size = Vector2(0, 30)
+size_flags_horizontal = 3
+placeholder_text = "What the avatar calls you"
+tooltip_text = "What the avatar calls you. Your initials stand in your tile while the camera is off"
+
+[node name="CameraRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices"]
+theme_override_constants/separation = 8
+
+[node name="CameraLabel" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/CameraRow"]
+custom_minimum_size = Vector2(84, 0)
+text = "Video input"
+
+[node name="CameraPicker" type="OptionButton" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/CameraRow"]
+custom_minimum_size = Vector2(0, 30)
+size_flags_horizontal = 3
+clip_text = true
+text_overrun_behavior = 3
+fit_to_longest_item = false
+tooltip_text = "Camera for the call. One you connect now appears here by itself"
+
+[node name="InputRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices"]
+theme_override_constants/separation = 8
+
+[node name="MicLabel" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/InputRow"]
+custom_minimum_size = Vector2(84, 0)
+text = "Audio input"
+
+[node name="MicPicker" type="OptionButton" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/InputRow"]
+custom_minimum_size = Vector2(0, 30)
+size_flags_horizontal = 3
+clip_text = true
+text_overrun_behavior = 3
+fit_to_longest_item = false
+tooltip_text = "Microphone for the call. One you connect now appears here by itself"
+
+[node name="OutputRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices"]
+theme_override_constants/separation = 8
+
+[node name="SpeakerLabel" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/OutputRow"]
+custom_minimum_size = Vector2(84, 0)
+text = "Audio output"
+
+[node name="SpeakerPicker" type="OptionButton" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/OutputRow"]
+custom_minimum_size = Vector2(0, 30)
+size_flags_horizontal = 3
+clip_text = true
+text_overrun_behavior = 3
+fit_to_longest_item = false
+tooltip_text = "Speakers or headphones the avatar talks through. Use headphones: there is no echo cancellation"
+
+[node name="AudioWarning" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines"]
+visible = false
+autowrap_mode = 3
+
+[node name="Avatar" type="PanelContainer" parent="Margin/Page/Scroll/Columns/Side"]
+theme_type_variation = &"Card"
+script = ExtResource("4_avatar")
+
+[node name="Lines" type="VBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Avatar"]
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines"]
+theme_type_variation = &"Heading"
+theme_override_font_sizes/font_size = 15
+text = "Avatar"
+
+[node name="NameRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines"]
+theme_override_constants/separation = 8
+
+[node name="NameLabel" type="Label" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines/NameRow"]
+custom_minimum_size = Vector2(84, 0)
+text = "Name"
+
+[node name="NameEdit" type="LineEdit" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines/NameRow"]
+custom_minimum_size = Vector2(0, 30)
+size_flags_horizontal = 3
+tooltip_text = "What the avatar is called; it knows this name. The male and the female avatar each keep their own. To change it during a call, end the call first"
+
+[node name="GenderRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines"]
+theme_override_constants/separation = 8
+
+[node name="GenderLabel" type="Label" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines/GenderRow"]
+custom_minimum_size = Vector2(84, 0)
+text = "Gender"
+
+[node name="GenderPicker" type="OptionButton" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines/GenderRow"]
+custom_minimum_size = Vector2(0, 30)
+size_flags_horizontal = 3
+clip_text = true
+text_overrun_behavior = 3
+fit_to_longest_item = false
+tooltip_text = "Male or female avatar. The voices below are those of its gender. To change it during a call, end the call first"
+
+[node name="VoiceRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines"]
+theme_override_constants/separation = 8
+
+[node name="VoiceLabel" type="Label" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines/VoiceRow"]
+custom_minimum_size = Vector2(84, 0)
+text = "Voice"
+
+[node name="VoicePicker" type="OptionButton" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines/VoiceRow"]
+custom_minimum_size = Vector2(0, 30)
+size_flags_horizontal = 3
+clip_text = true
+text_overrun_behavior = 3
+fit_to_longest_item = false
+tooltip_text = "The voice the avatar speaks with. To change it during a call, end the call first"
+
+[node name="Footer" type="PanelContainer" parent="Margin/Page"]
+theme_type_variation = &"Card"
+
+[node name="Lines" type="VBoxContainer" parent="Margin/Page/Footer"]
+theme_override_constants/separation = 10
+
+[node name="Summary" type="Label" parent="Margin/Page/Footer/Lines"]
+autowrap_mode = 3
+
+[node name="TotalBar" type="ProgressBar" parent="Margin/Page/Footer/Lines"]
+visible = false
+custom_minimum_size = Vector2(0, 10)
+show_percentage = false
+
+[node name="Buttons" type="HBoxContainer" parent="Margin/Page/Footer/Lines"]
+theme_override_constants/separation = 10
+
+[node name="DownloadButton" type="Button" parent="Margin/Page/Footer/Lines/Buttons"]
+custom_minimum_size = Vector2(0, 38)
+size_flags_horizontal = 3
+text = "Download all"
+tooltip_text = "Downloads everything red or yellow, one after the other, and checks each file. A stopped download goes on where it was"
+
+[node name="StartButton" type="Button" parent="Margin/Page/Footer/Lines/Buttons"]
+custom_minimum_size = Vector2(0, 38)
+size_flags_horizontal = 3
+disabled = true
+text = "Start Video Call"
+tooltip_text = "Joins the call with the choices on this page. Available once the models are loaded"
