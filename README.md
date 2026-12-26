@@ -1,4 +1,4 @@
-# talking-avatar
+# AI Video Call
 
 A Windows desktop app (Godot 4.7) with a talking 3D avatar you have a
 real-time voice conversation with. Speak (or type); **Nemotron**
