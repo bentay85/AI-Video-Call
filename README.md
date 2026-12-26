@@ -58,14 +58,15 @@ are made with Godot; a Python backend and llama.cpp run the models.
 
 ## Requirements
 
-| | |
+| What | You need |
 |---|---|
 | **System** | Windows, 64-bit |
-| **Graphics card** | NVIDIA with 16 GB of memory (tested on an RTX 4060 Ti) |
-| **RAM** | 32 GB or more; the language model needs about 23 GB of it |
+| **Graphics&nbsp;card** | NVIDIA with 16 GB of memory (tested on an RTX 4060 Ti) |
+| **RAM** | 32 GB or more (the language model needs about 23 GB of it) |
 | **Disk** | 30 GB free |
-| **Headphones** | with a microphone, or a separate one; through speakers the avatar hears itself and stops talking (there is no echo cancellation) |
-| **Internet** | for the setup only, about 25 GB of downloads |
+| **Headphones** | Any. There is no echo cancellation: through speakers, the avatar hears itself and stops talking |
+| **Microphone** | Any, also the one in a headset |
+| **Internet** | Only for the setup, about 25 GB of downloads |
 
 ## Setup
 
