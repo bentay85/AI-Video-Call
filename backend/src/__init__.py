@@ -1,5 +1,5 @@
 """backend: local speech server for the talking-avatar game (Kokoro TTS,
-Nemotron speech-to-text, microphone, LLM client, screen/webcam capture)."""
+Cohere speech-to-text, microphone, LLM client, screen/webcam capture)."""
 
 from __future__ import annotations
 
@@ -54,7 +54,17 @@ def _load_models(log, stt_opts: dict) -> tuple:
     engine = Engine(model_path, voices_path)
     log.info("available voices: %s", ", ".join(engine.kokoro.get_voices()))
     _warm_up(engine, log)
-    return engine, _load_stt(log, stt_opts), _load_vad(log)
+    # Nothing of these may be left for the first seconds of a call (R-24)
+    import pyaudiowpatch  # noqa: F401
+    import pywebrtc_audio  # noqa: F401
+
+    from . import face, g2p
+    for lang in g2p.LANGS:
+        try:
+            g2p.prepare(lang)
+        except Exception:
+            log.exception("%s cannot be read aloud", lang)
+    return engine, _load_stt(log, stt_opts), _load_vad(log), face.load()
 
 
 def _load_vad(log):

@@ -19,6 +19,14 @@ Server -> Client, per synthesized batch (R-4), in order:
     3. ... next segment pair ...
     4. text frame  {"type": "end", "id": ..., "segments": n,
                     "audio_seconds": <total>}
+    Beside these, each after the audio it belongs to and up to a second
+    after "end" (R-7; none when the face model did not load):
+       text frame  {"type": "face", "id": ..., "fps": 25,
+                    "start": <seconds from the start of the UTTERANCE's audio
+                              to the first frame here>,
+                    "names": [ARKit blend shapes: brows, eyes, cheeks, nose],
+                    "weights": [[0..1 per name], ... per frame],
+                    "head": [[x, y, z], ... per frame, axis * angle, radians]}
 
 Client -> Server:
     {"type": "voices"}        -> {"type": "voices", "list": [voice ids]}
@@ -50,7 +58,7 @@ Client -> Server:
         where the models run (R-24); the models only once they are
         loaded. Also sent unasked, without "llm_bytes", after "stt".
 
-    {"type": "stt", "device": "gpu|cpu", "punctuation": true}
+    {"type": "stt", "device": "gpu|cpu"}
         how speech-to-text runs (R-32), for the whole backend. Before "load"
         it counts for the load; later, another device loads that one model
         again beside the conversation. A failure is a voice_warning.
@@ -90,6 +98,26 @@ Voice conversation (R-12) - Client -> Server:
         start/stop the live picture of the user's camera (R-21); see
         preview.py. Frames go back as {"type":"preview","source":"webcam",
         "image":"<base64 JPEG>","w":W,"h":H}.
+    `voice_start` also has "context": {"history": "full|turns", "turns": 6,
+        "pictures": 1}: what Qwen4 remembers (R-39, memory.py); 0 pictures =
+        as many as fit; and "user_language", "avatar_language": a
+        code of languages.py, "" = automatic: the only one heard, the only one
+        spoken (R-33); "wake": true = answer
+        spoken words only after the avatar's name (R-35). Whether it waits
+        for that comes back as {"type": "voice_asleep", "asleep": true};
+        "echo": {"on": true, "speaker": ""}: echo cancellation (R-34) for the
+        speakers of that name, "" = the default ones.
+    {"type": "tools", "search": true, "servers": [{"name": "Home",
+        "target": "http://.../mcp" or a command, "token": "", "ask": true}]}
+        the MCP servers whose tools the avatar has (R-36, tools.py), web
+        search (R-37) among them. Answer, and again at every change:
+        {"type": "tools", "servers": [{"name", "state": "connecting|ready|
+        failed", "message", "tools": [names]}]}. A turn that calls a tool
+        says so: {"type": "voice_tool", "turn", "tool", "server",
+        "arguments", "asks": waits for the user's yes}.
+    {"type": "check", "llm_port": 8080}   have every model do something
+        (R-38, check.py) -> {"type": "checked", "speech", "llm"}: what is
+        wrong, "" = nothing
     {"type": "voice_played", "id": "voice-3"}
         client finished playing that turn -> resume listening
     {"type": "voice_timing", "id": "voice-3", "pcm_rx_ms": <wallclock ms>,
@@ -135,11 +163,13 @@ from .gpu_memory import held_by_port
 from .models import FAILED, LOADING, READY, Models
 # segment_header/voices_message stay importable from here (existing tests
 # and callers); they live in stream.py now.
+from . import check
 from . import llm as llm_module
 from . import mic as mic_module
 from .capture import WEBCAM, FrameCapture, list_cameras
 from .preview import PREVIEW_FPS, PreviewStreamer
 from .shared_window import list_windows
+from .tools import read_config
 from .stream import (INFERENCE_LOCK, camera_list_message, mic_list_message,
                      segment_header, stream_utterance, voices_message)
 from .voice import VoiceSession
@@ -215,7 +245,8 @@ class FrameSink:
         return self._q.qsize()
 
 
-async def speak(sink: FrameSink, cmd: dict, engine: Engine) -> None:
+async def speak(sink: FrameSink, cmd: dict, engine: Engine,
+                face=None) -> None:
     utterance_id = str(cmd.get("id", ""))
     text = cmd.get("text", "").strip()
     if not text:
@@ -241,7 +272,8 @@ async def speak(sink: FrameSink, cmd: dict, engine: Engine) -> None:
     def synthesize() -> tuple[int, float]:
         with INFERENCE_LOCK:
             return stream_utterance(sink.send_json, sink.send_bytes, engine,
-                                    utterance_id, text, voice, speed, lang)
+                                    utterance_id, text, voice, speed, lang,
+                                    face=face)
 
     try:
         segments, audio_seconds = await loop.run_in_executor(None, synthesize)
@@ -252,6 +284,8 @@ async def speak(sink: FrameSink, cmd: dict, engine: Engine) -> None:
         return
     sink.send_json({"type": "end", "id": utterance_id, "segments": segments,
                     "audio_seconds": round(audio_seconds, 3)})
+    if face is not None:
+        face.finish(sink.send_json, utterance_id)
     log.info("utterance %s streamed: %d segments, %.2fs audio",
              utterance_id, segments, audio_seconds)
 
@@ -276,9 +310,14 @@ def _safe_llm_url(value) -> str:
     return url
 
 
+def _dict(cmd: dict, key: str) -> dict | None:
+    return cmd[key] if isinstance(cmd.get(key), dict) else None
+
+
 def start_voice(sink: FrameSink, cmd: dict, engine: Engine,
                 session: VoiceSession | None = None,
-                capture=None, stt=None, vad=None) -> VoiceSession:
+                capture=None, stt=None, vad=None, face=None,
+                tools=None) -> VoiceSession:
     """Create or re-use this connection's conversation session.
 
     `voice_start` carries the settings-UI options and, since R-18, a `mic`
@@ -293,7 +332,7 @@ def start_voice(sink: FrameSink, cmd: dict, engine: Engine,
     desktop path, so the server owns the object and hands it to both.
     """
     want_mic = bool(cmd.get("mic", True))
-    vision = cmd.get("vision") if isinstance(cmd.get("vision"), dict) else None
+    vision = _dict(cmd, "vision")
     speed = parse_speed(cmd.get("speed"))
     if speed is None:
         # Never fail the whole conversation over one bad option (B-26).
@@ -312,14 +351,22 @@ def start_voice(sink: FrameSink, cmd: dict, engine: Engine,
             avatar_name=cmd.get("avatar_name"),
             sampling=cmd.get("sampling"), vad_opts=cmd.get("vad"),
             vision=vision, capture=capture, speed=speed, stt=stt,
-            vad_model=vad.fork() if vad is not None else None)
+            context=_dict(cmd, "context"),
+            user_language=cmd.get("user_language") or "",
+            avatar_language=cmd.get("avatar_language") or "",
+            wake=cmd.get("wake") is True, echo=_dict(cmd, "echo"),
+            vad_model=vad.fork() if vad is not None else None, face=face,
+            tools=tools)
     else:
         session.apply_options(
             voice=cmd.get("voice") or None, device=cmd.get("device"),
             system_prompt=cmd.get("system_prompt"),
             avatar_name=cmd.get("avatar_name"),
             sampling=cmd.get("sampling"), vad_opts=cmd.get("vad"),
-            vision=vision, speed=speed)
+            vision=vision, speed=speed, context=_dict(cmd, "context"),
+            user_language=cmd.get("user_language"),
+            avatar_language=cmd.get("avatar_language"), wake=cmd.get("wake"),
+            echo=_dict(cmd, "echo"))
     try:
         session.start(mic=want_mic)
     except Exception as exc:
@@ -388,7 +435,7 @@ async def handler(websocket, models: Models) -> None:
         while True:
             cmd = await speak_q.get()
             try:
-                await speak(sink, cmd, models.engine)
+                await speak(sink, cmd, models.engine, models.face)
             except Exception:  # never kill the worker on one bad utterance
                 log.exception("speak worker: synthesis failed id=%s",
                               cmd.get("id"))
@@ -511,13 +558,27 @@ async def handler(websocket, models: Models) -> None:
         """Beside the commands: reading the counters takes a moment."""
         send_places(llm_bytes=await off_loop(held_by_port, port))
 
+    async def check_models(port) -> None:
+        speech = "the models are not loaded"
+        if models.state == READY:
+            speech = await off_loop(check.speech, models.engine, models.stt,
+                                    models.vad)
+        llm = await off_loop(check.language_model,
+                             f"http://127.0.0.1:{int(port or 8080)}")
+        sink.send_json({"type": "checked", "speech": speech, "llm": llm})
+
     async def set_stt_after(before: asyncio.Task | None, opts: dict) -> None:
         if before is not None:
             await before   # the last one sent wins
         await set_stt(opts)
 
+    def send_tools() -> None:
+        sink.send_json({"type": "tools", "servers": models.tools.status()})
+
+    unlisten = models.tools.listen(send_tools)
     loading: asyncio.Task | None = None
     changing: asyncio.Task | None = None   # speech-to-text
+    checking: asyncio.Task | None = None   # R-38
     finding: asyncio.Task | None = None    # where the models run
 
     def close_all() -> None:
@@ -563,6 +624,13 @@ async def handler(websocket, models: Models) -> None:
                         set_stt_after(changing, cmd))
                 else:
                     await set_stt(cmd)   # a "load" may be next
+            elif cmd_type == "check":
+                if checking is None or checking.done():
+                    checking = asyncio.create_task(
+                        check_models(cmd.get("llm_port")))
+            elif cmd_type == "tools":
+                models.tools.configure(read_config(cmd))
+                send_tools()   # also when nothing changed: a new page asks
             elif cmd_type == "places":
                 if finding is None or finding.done():
                     finding = asyncio.create_task(
@@ -592,7 +660,7 @@ async def handler(websocket, models: Models) -> None:
                 session = await with_mic(lambda: start_voice(
                     sink, cmd, models.engine, session=session,
                     capture=frame_capture, stt=models.stt,
-                    vad=models.vad))
+                    vad=models.vad, face=models.face, tools=models.tools))
             elif cmd_type == "voice_stop":
                 # Closes the microphone only: the conversation (and its
                 # history) stays alive for typed turns (R-18).
@@ -624,7 +692,7 @@ async def handler(websocket, models: Models) -> None:
                     session = await off_loop(lambda: start_voice(
                         sink, {"mic": False}, models.engine,
                         capture=frame_capture, stt=models.stt,
-                        vad=models.vad))
+                        vad=models.vad, face=models.face, tools=models.tools))
                 # off the loop: it may take a picture with the webcam
                 if not await off_loop(session.submit_text,
                                       str(cmd.get("text", "")), image):
@@ -673,7 +741,7 @@ async def handler(websocket, models: Models) -> None:
                     session = await off_loop(lambda: start_voice(
                         sink, {"mic": False}, models.engine,
                         capture=frame_capture, stt=models.stt,
-                        vad=models.vad))
+                        vad=models.vad, face=models.face, tools=models.tools))
                 session.attach_image(image)
             elif cmd_type == "voice_played":
                 if session is not None:
@@ -690,6 +758,7 @@ async def handler(websocket, models: Models) -> None:
     except ConnectionClosed:
         log.info("client disconnected: %s", peer)
     finally:
+        unlisten()
         speak_task.cancel()
         mic_watch.cancel()
         camera_watch.cancel()
@@ -722,4 +791,7 @@ async def run_server(models: Models, host: str, port: int) -> None:
     async with serve(lambda ws: handler(ws, models), host, port,
                      **serve_kwargs()) as server:
         log.info("listening on ws://%s:%d", host, port)
-        await server.serve_forever()
+        try:
+            await server.serve_forever()
+        finally:
+            await asyncio.to_thread(models.tools.close)

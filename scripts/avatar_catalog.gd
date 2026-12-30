@@ -7,7 +7,7 @@ extends RefCounted
 ## face the camera head-on (R-19); the T-pose arms are rotated down by the
 ## ArmPose node instead of yawing the rig out of shot. Both entries bind the
 ## same drivers - no per-avatar special casing. "voice" is the avatar's
-## default Kokoro voice, used until the user picks one; "name" is what
+## default English Kokoro voice, used until the user picks one; "name" is what
 ## the avatar is called until the user changes it (R-16); "gender" (m/f, as in
 ## Kokoro's voice ids) limits which voices can be picked (R-16).
 const AVATARS: Array[Dictionary] = [
@@ -16,6 +16,8 @@ const AVATARS: Array[Dictionary] = [
 	{"id": "woman_v2", "label": "Female", "name": "Jane", "gender": "f", "path": "res://assets/woman_v2.vrm",
 		"origin": Vector3(0.0, 0.02, 0.0), "voice": "af_heart"},
 ]
+
+const Languages := preload("res://scripts/ui/languages.gd")
 
 const DEFAULT_AVATAR := 0
 
@@ -41,19 +43,36 @@ static func voice_gender(voice: String) -> String:
 	return "m" if voice.substr(1, 1) == "m" else "f"
 
 
-## Can the avatar speak with this voice: of its gender, and English. A voice
-## reads by the rules of its own language, the first letter of its id (a =
-## American, b = British), and the replies are English.
-static func offers(index: int, voice: String) -> bool:
-	return voice_gender(voice) == gender(index) and voice.left(1) in ["a", "b"]
+## The voices for the other languages, when the avatar is set to one (R-33), until
+## the user picks one: his, hers.
+## French has a female voice only, which he then speaks with, too.
+const VOICES := {
+	"zh": ["zm_yunxi", "zf_xiaoxiao"],
+	"ja": ["jm_kumo", "jf_alpha"],
+	"es": ["em_alex", "ef_dora"],
+	"fr": ["ff_siwis", "ff_siwis"],
+	"it": ["im_nicola", "if_sara"],
+	"pt": ["pm_alex", "pf_dora"],
+	"hi": ["hm_omega", "hf_alpha"],
+}
+
+
+## Can the avatar speak with this voice: of its gender, and one of the language
+## it is set to, so that it has no accent; "" = Automatic, any language.
+static func offers(index: int, voice: String, language: String) -> bool:
+	return Languages.speaks(language, voice) \
+		and (voice_gender(voice) == gender(index)
+			or Languages.speaks("fr", voice))
 
 
 ## The voice the avatar speaks with: the picked one, or its own default when
 ## none is picked ("") or the picked one is not offered.
-static func voice_for(index: int, picked: String) -> String:
-	if not offers(index, picked):
-		return default_voice(index)
-	return picked
+static func voice_for(index: int, picked: String, language: String) -> String:
+	if offers(index, picked, language):
+		return picked
+	if VOICES.has(language):
+		return VOICES[language]["mf".find(gender(index))]
+	return default_voice(index)
 
 
 ## Put AVATARS[index] under `host` as its child "Avatar".

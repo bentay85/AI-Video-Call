@@ -85,10 +85,15 @@ function New-Test([string]$name, [string]$exe, [string[]]$argv, [int]$timeout = 
     @{ Kind = "test"; Name = $name; Exe = $exe; Argv = $argv; Timeout = $timeout; Vars = $vars }
 }
 
+$liveGodot = @("test_supervisor_live", "test_tts_client", "test_app_live")
 function New-GodotTest([string]$name, [int]$timeout = 300, [switch]$Visible) {
     $argv = @("--path", ".", "--script", "res://tests/godot/$name.gd")
     if (-not $Visible) { $argv = @("--headless") + $argv }
-    New-Test $name $Godot $argv $timeout
+    # Port 9 answers nobody: only the live tests may talk to a backend, or the
+    # others change the settings of the user's running app.
+    $vars = @{}
+    if ($name -notin $liveGodot) { $vars = @{ TALKAVATAR_BACKEND = "ws://127.0.0.1:9" } }
+    New-Test $name $Godot $argv $timeout $vars
 }
 
 function New-Pytest([string]$name, [string[]]$argv, [int]$timeout = 900, [hashtable]$vars = @{}) {
@@ -129,7 +134,10 @@ function Start-Step($step, [string]$out) {
     if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
     $script:lastStart = Get-Date
     $argv = $step.Argv | ForEach-Object { if ($_ -match "\s") { "`"$_`"" } else { $_ } }
-    if ($step.Vars) { foreach ($k in $step.Vars.Keys) { Set-Item "Env:$k" $step.Vars[$k] } }
+    $was = @{}
+    if ($step.Vars) { foreach ($k in $step.Vars.Keys) {
+        $was[$k] = [Environment]::GetEnvironmentVariable($k)
+        Set-Item "Env:$k" $step.Vars[$k] } }
     try {
         $p = Start-Process -FilePath $step.Exe -ArgumentList $argv -NoNewWindow -PassThru `
             -RedirectStandardOutput $out -RedirectStandardError "$out.err"
@@ -138,7 +146,8 @@ function Start-Step($step, [string]$out) {
         if ($p) { $null = $p.Handle }
         return $p
     } finally {
-        if ($step.Vars) { foreach ($k in $step.Vars.Keys) { Remove-Item "Env:$k" } }
+        foreach ($k in $was.Keys) {
+            if ($null -eq $was[$k]) { Remove-Item "Env:$k" } else { Set-Item "Env:$k" $was[$k] } }
     }
 }
 
@@ -285,13 +294,16 @@ if (-not $NoLive) {
     # by tests/backend/test_consistency.py; a key as the app makes one, only for
     # this lane: test_app_live.gd must see the app's own
     $key = @{ LLAMA_API_KEY = [guid]::NewGuid().ToString("N") }
+    # the CUDA of the Python packages, as the app gives it to llama-server
+    $cuda = @(Get-ChildItem (Join-Path $root "backend\.venv\Lib\site-packages\nvidia\*\bin") -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $llamaVars = $key + @{ PATH = (($cuda + $env:PATH) -join ";") }
     $lane = New-Lane "llm" @(
         New-Service "llama-server" $llamaExe @("-m", $gguf, "--mmproj", $mmproj, "-ngl", "99",
             "-ot", "per_layer_token_embd=CPU", "--load-mode", "none", "--lazy-mode", "off",
             "--fit", "off", "-np", "1", "-c", "8192",
             "-b", "1024", "-ub", "1024", "-fa", "auto", "--reasoning", "off",
             "--reasoning-budget", "0", "--host", "127.0.0.1", "--port", "8080", "--no-ui") `
-            8080 180 "http://127.0.0.1:8080/health" $key
+            8080 180 "http://127.0.0.1:8080/health" $llamaVars
         New-Pytest "pytest_llm_live" @("tests/backend/test_llm_live.py", "tests/backend/test_voice_live.py") `
             300 ($key + @{ LLM_LIVE_URL = "http://127.0.0.1:8080" }))
     if ($lane -and $noLlamaPort) { Skip-Lane $lane ($busy -f 8080) }

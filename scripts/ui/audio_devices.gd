@@ -2,17 +2,17 @@ extends RefCounted
 ## Audio input/output pickers (R-12, R-21): the microphone list comes from
 ## the backend (it captures), the speaker list from Godot's AudioServer (it
 ## plays), and a Bluetooth profile clash between the two is flagged under
-## the pickers. Picks live for THIS run only (both pages share them): they are deliberately not
-## written to settings.json, because a stored device name goes stale when a
-## headset is unplugged or switches Bluetooth profile and then silently
-## means silence.
+## the pickers. What was picked last is stored by name (R-21). While that
+## device is not connected the default one is used, and shown.
 ##
 ## Owned by chat.gd and call_card.gd: setup() in _ready, start_playback() once
 ## the rest of the Chat page exists, poll(delta) every frame.
 
-## Another microphone is wanted now: the user picked one, or the picked one is
-## gone and the system default takes over.
+## Another microphone is wanted now: the user picked one, or the picked one
+## went (the system default takes over) or came back.
 signal mic_changed()
+## The avatar plays somewhere else: echo cancellation has to know (R-34).
+signal speaker_changed()
 
 const Log := preload("res://scripts/log.gd")
 const SettingsPanel := preload("res://scripts/ui/settings_panel.gd")
@@ -22,14 +22,17 @@ const SettingsPanel := preload("res://scripts/ui/settings_panel.gd")
 ## initialized, so a late-connected headset stays hidden.
 const SPEAKER_POLL_S := 1.0
 
-## "" on both = the system default microphone and speakers.
+## What is in use; "" on both = the system default microphone and speakers.
+## Static, so that the Chat page knows at once what is connected.
 static var mic_choice: String = ""
 static var speaker_choice: String = ""
+static var restored := false   # taken from the settings in this run
 ## Last seen AudioServer output-device list: the speaker picker is refreshed
 ## once a second, but only rebuilt when this list actually changes, so an
 ## open dropdown never flickers.
 var speaker_devs: PackedStringArray = PackedStringArray()
 
+var _settings: SettingsPanel
 var _mic_picker: OptionButton
 var _speaker_picker: OptionButton
 var _warn: Label
@@ -39,13 +42,18 @@ var _speaker_poll_t := 0.0
 
 
 func _init(mic_picker: OptionButton, speaker_picker: OptionButton,
-		warn: Label) -> void:
+		warn: Label, settings: SettingsPanel) -> void:
+	_settings = settings
 	_mic_picker = mic_picker
 	_speaker_picker = speaker_picker
 	_warn = warn
 
 
 func setup() -> void:
+	if not restored:   # the backend falls back by itself until its list is here
+		restored = true
+		mic_choice = _settings.device("microphone")
+		speaker_choice = _settings.device("speakers")
 	_mic_picker.item_selected.connect(on_mic_selected)
 	populate_mic_picker([])  # shows the system-default entry right away
 	_speaker_picker.item_selected.connect(on_speaker_selected)
@@ -53,9 +61,7 @@ func setup() -> void:
 	populate_output_picker(speaker_devs)
 
 
-## Audio devices are never restored from settings.json (R-21): playback
-## starts on the system default or on what the user picked on the Setup page
-## in this run. Then one diagnostics line and the clash check.
+## Play on the chosen speakers, then one diagnostics line and the clash check.
 func start_playback(gen: AudioStreamGenerator) -> void:
 	apply_output_device(speaker_choice)
 	log_audio_state(gen)
@@ -142,9 +148,7 @@ static func model_of(name: String) -> String:
 
 
 ## Mic catalog from the backend (enumerated on the backend host, which is
-## this machine), sent on connect and whenever a microphone comes or goes. Item 0 is always the system default. Audio devices are not
-## persisted (R-21): every run starts on the default, and a pick lives only
-## until the app restarts.
+## this machine), sent on connect and whenever a microphone comes or goes. Item 0 is always the system default.
 func on_mic_list(mics: Array) -> void:
 	var before := mic_choice
 	populate_mic_picker(mics)
@@ -156,6 +160,7 @@ func populate_mic_picker(mics: Array) -> void:
 	_mic_picker.clear()
 	_mic_picker.add_item("<system default microphone>")
 	_mic_picker.set_item_metadata(0, "")
+	var wanted := _settings.device("microphone")
 	var selected := 0
 	for m in mics:
 		var d: Dictionary = m
@@ -166,16 +171,10 @@ func populate_mic_picker(mics: Array) -> void:
 		var i := _mic_picker.item_count - 1
 		_mic_picker.set_item_metadata(i, name)  # full name: what the backend matches
 		_mic_picker.set_item_tooltip(i, name)
-		if mic_choice == name:
+		if wanted == name:
 			selected = i
-	if selected == 0 and not mic_choice.is_empty() and not mics.is_empty():
-		# Chosen this run but now gone (unplugged, or a reconnect that
-		# re-enumerated): fall back to the default and say so. Only once a
-		# REAL list arrived - the startup call passes [] before the backend
-		# has answered "mics".
-		_log("microphone \"%s\" not present; using system default"
-			% mic_choice)
-		mic_choice = ""
+	if not mics.is_empty():   # setup() passes [] before the backend answers
+		mic_choice = _in_use("microphone", mic_choice, selected > 0)
 	_mic_picker.selected = selected
 	update_clash_warning()
 
@@ -205,7 +204,8 @@ func on_mic_selected(index: int) -> void:
 	if name == mic_choice:
 		return
 	mic_choice = name
-	_log("microphone -> %s (this run only)"
+	_settings.set_device("microphone", name)
+	_log("microphone -> %s"
 		% (name if not name.is_empty() else "system default"))
 	update_clash_warning()
 	mic_changed.emit()
@@ -213,8 +213,7 @@ func on_mic_selected(index: int) -> void:
 
 ## Output device: the game engine owns playback, so the speaker list comes
 ## from AudioServer directly (its ids are human-readable on Windows and
-## include a literal "Default"). Not persisted (R-21): playback always
-## starts on the system default, a pick lives only for this run.
+## include a literal "Default").
 func populate_output_picker(devs: PackedStringArray) -> void:
 	_speaker_picker.clear()
 	if devs.is_empty():
@@ -223,45 +222,33 @@ func populate_output_picker(devs: PackedStringArray) -> void:
 		_speaker_picker.set_item_metadata(0, "")
 		_speaker_picker.selected = 0
 		return
+	var wanted := _settings.device("speakers")
 	var selected := 0
 	for id in devs:
 		_speaker_picker.add_item(
 			"<system default speakers>" if id == "Default" else String(id))
 		var i := _speaker_picker.item_count - 1
 		_speaker_picker.set_item_metadata(i, "" if id == "Default" else id)
-		if speaker_choice == id:
+		if wanted == id:
 			selected = i
-	if selected == 0 and not speaker_choice.is_empty():
-		# Chosen earlier in this run but not present right now (headset
-		# unplugged): playback stays on the system default. The choice itself
-		# is kept, unlike the microphone's, because an output device only ever
-		# takes effect when the user picks it - so it can survive the unplug
-		# and be reselected when the device comes back.
-		_log("speakers \"%s\" not present; using system default"
-			% speaker_choice)
+	speaker_choice = _in_use("speakers", speaker_choice, selected > 0)
 	_speaker_picker.selected = selected
 	update_clash_warning()
 
 
-## Periodic speaker refresh (R-12, user request): Godot only enumerates the
-## output devices present when its audio driver initialized, so a headset
-## connected after launch stays hidden until we re-query. Refresh once a
-## second, but only rebuild the picker when the list actually changed (so an
-## open dropdown does not flicker). A device picked earlier in this run is
-## reselected in the picker once it is detected again, but is deliberately
-## NOT auto-applied to the audio stream: opening a specific render endpoint
-## (e.g. a Bluetooth headset's WASAPI endpoint) can produce silence, so only
-## an explicit user choice changes the live output device.
+## Periodic speaker refresh (R-12, user request): a headset connected after
+## launch only shows up when Godot is asked again. The picker is only rebuilt
+## when the list actually changed (so an open dropdown does not flicker). The
+## avatar moves to the default when the speakers in use go, and back.
 func refresh_speaker_devices(devs: PackedStringArray) -> void:
-	var prev := speaker_devs
-	if devs == prev:
+	if devs == speaker_devs:
 		return
 	speaker_devs = devs
+	var before := speaker_choice
 	populate_output_picker(devs)
-	if not speaker_choice.is_empty() and devs.has(speaker_choice) \
-			and not prev.has(speaker_choice):
-		_log("speakers \"%s\" detected again; selection restored"
-			% speaker_choice)
+	if speaker_choice != before:
+		apply_output_device(speaker_choice)
+		speaker_changed.emit()
 
 
 func on_speaker_selected(index: int) -> void:
@@ -271,10 +258,12 @@ func on_speaker_selected(index: int) -> void:
 	if id == speaker_choice:
 		return
 	speaker_choice = id
-	_log("speakers -> %s (this run only)"
+	_settings.set_device("speakers", id)
+	_log("speakers -> %s"
 		% (id if not id.is_empty() else "system default"))
 	apply_output_device(id)
 	update_clash_warning()
+	speaker_changed.emit()
 
 
 func apply_output_device(id: String) -> void:
@@ -288,6 +277,16 @@ func apply_output_device(id: String) -> void:
 		want = "Default"
 	AudioServer.set_output_device(want)
 	Log.log("audio: output device -> %s" % want)
+
+
+## The wanted device while it is connected, else "" = the default one.
+func _in_use(kind: String, before: String, connected: bool) -> String:
+	var now := _settings.device(kind) if connected else ""
+	if now != before:
+		_log("%s \"%s\" %s" % [kind, _settings.device(kind),
+			"is connected again" if connected
+			else "not connected; using the system default"])
+	return now
 
 
 static func _log(text: String) -> void:

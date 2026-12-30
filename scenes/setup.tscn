@@ -64,7 +64,7 @@ custom_minimum_size = Vector2(0, 38)
 size_flags_vertical = 4
 text = "Settings"
 icon = ExtResource("5_settings")
-tooltip_text = "Settings of the models: Qwen4, Nemotron, Kokoro and Silero. Click again to close"
+tooltip_text = "Settings of the models: Qwen4, Cohere, Kokoro and Silero. Click again to close"
 
 [node name="Scroll" type="ScrollContainer" parent="Margin/Page"]
 size_flags_vertical = 3
@@ -95,7 +95,7 @@ theme_override_constants/separation = 6
 [node name="Title" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines"]
 theme_type_variation = &"Heading"
 theme_override_font_sizes/font_size = 15
-text = "Audio and video"
+text = "User Settings"
 
 [node name="Row" type="BoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines"]
 theme_override_constants/separation = 10
@@ -191,6 +191,32 @@ size_flags_horizontal = 3
 placeholder_text = "What the avatar calls you"
 tooltip_text = "What the avatar calls you. Your initials stand in your tile while the camera is off"
 
+[node name="LocationRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices"]
+theme_override_constants/separation = 8
+
+[node name="LocationLabel" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/LocationRow"]
+custom_minimum_size = Vector2(84, 0)
+text = "Location"
+
+[node name="LocationEdit" type="LineEdit" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/LocationRow"]
+custom_minimum_size = Vector2(0, 30)
+size_flags_horizontal = 3
+
+[node name="LanguageRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices"]
+theme_override_constants/separation = 8
+
+[node name="LanguageLabel" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/LanguageRow"]
+custom_minimum_size = Vector2(84, 0)
+text = "User
+language"
+
+[node name="LanguagePicker" type="OptionButton" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices/LanguageRow"]
+custom_minimum_size = Vector2(0, 30)
+size_flags_horizontal = 3
+clip_text = true
+text_overrun_behavior = 3
+fit_to_longest_item = false
+
 [node name="CameraRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Call/Lines/Row/Devices"]
 theme_override_constants/separation = 8
 
@@ -234,7 +260,7 @@ size_flags_horizontal = 3
 clip_text = true
 text_overrun_behavior = 3
 fit_to_longest_item = false
-tooltip_text = "Speakers or headphones the avatar talks through. Use headphones: there is no echo cancellation"
+tooltip_text = "Speakers or headphones the avatar talks through"
 
 [node name="AudioWarning" type="Label" parent="Margin/Page/Scroll/Columns/Side/Call/Lines"]
 visible = false
@@ -250,7 +276,7 @@ theme_override_constants/separation = 8
 [node name="Title" type="Label" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines"]
 theme_type_variation = &"Heading"
 theme_override_font_sizes/font_size = 15
-text = "Avatar"
+text = "AI Avatar Settings"
 
 [node name="NameRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines"]
 theme_override_constants/separation = 8
@@ -279,6 +305,25 @@ text_overrun_behavior = 3
 fit_to_longest_item = false
 tooltip_text = "Male or female avatar. The voices below are those of its gender. To change it during a call, end the call first"
 
+[node name="LanguageRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines"]
+theme_override_constants/separation = 8
+
+[node name="LanguageLabel" type="Label" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines/LanguageRow"]
+custom_minimum_size = Vector2(84, 0)
+text = "AI Avatar
+language"
+
+[node name="LanguagePicker" type="OptionButton" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines/LanguageRow"]
+custom_minimum_size = Vector2(0, 30)
+size_flags_horizontal = 3
+clip_text = true
+text_overrun_behavior = 3
+fit_to_longest_item = false
+tooltip_text = "The language the avatar answers in.
+Automatic: the one you speak, or the one you ask for.
+A language: always that one, whatever you speak, and only its voices are listed below.
+To change it during a call, end the call first"
+
 [node name="VoiceRow" type="HBoxContainer" parent="Margin/Page/Scroll/Columns/Side/Avatar/Lines"]
 theme_override_constants/separation = 8
 
@@ -292,7 +337,7 @@ size_flags_horizontal = 3
 clip_text = true
 text_overrun_behavior = 3
 fit_to_longest_item = false
-tooltip_text = "The voice the avatar speaks with. To change it during a call, end the call first"
+tooltip_text = "The voice the avatar speaks with. It has an accent in every language but its own. To change it during a call, end the call first"
 
 [node name="Footer" type="PanelContainer" parent="Margin/Page"]
 theme_type_variation = &"Card"

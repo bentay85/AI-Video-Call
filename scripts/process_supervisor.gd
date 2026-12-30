@@ -33,11 +33,14 @@ const BACKEND_PORT := 8765
 const LLAMA_PORT := 8080
 const READY_TIMEOUT_MS := 180_000  # llama-server reads 22 GB of weights
 const PORT_PROBE_MS := 500
+const FREE_MS := 10_000  # a killed service has let go of its port by then
 const LOG_KEEP := 20
 
 ## Relative to the repo root. The Setup page checks the same files, listed in
 ## requirements.json (R-23).
 const LLAMA_EXE := "bin/llama.cpp/llama-server.exe"
+const NEWEST_LLAMA_EXE := "bin/llama.cpp-newest/llama-server.exe"
+const NEWEST_PYTHON := "backend/newest/.venv/Scripts/python.exe"
 const LLM_DIR := "models/Qwen4-35B-A3B/"
 const LLM_MODEL := LLM_DIR + "Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf"
 const LLM_ENGRAM := LLM_DIR + "Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf"
@@ -46,6 +49,10 @@ const LLM_MMPROJ := LLM_DIR + "mmproj-BF16.gguf"
 ## Where llama-server and the backend look for the key that the one asks for and
 ## the other sends. Not an argument: every program can read command lines.
 const KEY_VAR := "LLAMA_API_KEY"
+
+## The backend's Python packages bring CUDA 12 (R-14): one folder with DLLs per
+## package. llama-server uses the same ones.
+const CUDA_DIR := "backend/.venv/Lib/site-packages/nvidia/"
 
 ## "0" tells the backend to write no log file (R-9, logutil.py).
 const LOGS_VAR := "TALKAVATAR_LOGS"
@@ -57,6 +64,11 @@ const SHARED := "Services"
 ## Export flags let tests (and users) disable individual services.
 @export var start_backend := true
 @export var start_llama := true
+## Tokens Qwen4 can hold (R-39); counts for the next start of llama-server.
+var context_length := 8192
+## Newer versions or another model instead of the tested ones (R-38), as
+## Newest.choice() gives them; the same.
+var engines := {}
 ## The backend runs without its models until a client asks for them (the Setup
 ## page: camera and microphones first, R-24).
 var backend_waits := false
@@ -71,6 +83,8 @@ var _root := ""    # repo root, absolute with trailing slash
 var _run := ""     # logs/run/, for pid files
 var _logs := ""    # logs/ dir
 var _starting := {}  # names of services being started
+var _freeing := {}   # name -> until when (ms) its port may still be open
+var _try := {}     # name -> counts starts and stops: is a wait still wanted?
 var _owned := {}   # service name -> pid (only processes WE started)
 
 
@@ -113,6 +127,9 @@ func _exit_tree() -> void:
 func stop(name: String) -> void:
 	if states.get(name) == false:
 		states.erase(name)   # start() may try it again
+	if _freeing.has(name):   # it waits to be started: not any more
+		_try[name] = int(_try.get(name, 0)) + 1
+		_starting.erase(name)
 	if not _owned.has(name):
 		return
 	var pid: int = _owned[name]
@@ -120,6 +137,8 @@ func stop(name: String) -> void:
 	for book: Dictionary in [_owned, _starting, _watch, states]:
 		book.erase(name)
 	_taskkill_tree(pid)
+	_join_probe(name)   # its answer is not the next one's
+	_freeing[name] = Time.get_ticks_msec() + FREE_MS
 	DirAccess.remove_absolute(_pid_path(name))
 
 
@@ -127,6 +146,7 @@ func stop(name: String) -> void:
 ## be called again after a failure.
 func start() -> void:
 	_ensure_key()
+	add_cuda_to_path(_root)
 	OS.set_environment(LOGS_VAR, "1" if Log.enabled else "0")
 	var services: Array[Dictionary] = []
 	if start_backend:
@@ -154,6 +174,27 @@ static func _ensure_key() -> void:
 	Log.log("Supervisor: made a new key for llama-server")
 
 
+## Windows looks for the DLLs of a program on the PATH, which the services
+## inherit. In front, so that a CUDA installed on the PC is not used instead.
+## Called at every start: the packages may have been downloaded meanwhile.
+static func add_cuda_to_path(root: String) -> void:
+	if not DirAccess.dir_exists_absolute(root + CUDA_DIR):
+		Log.log("Supervisor: no CUDA packages in %s" % (root + CUDA_DIR))
+		return
+	var path := OS.get_environment("PATH")
+	var have := path.split(";", false)
+	var added := PackedStringArray()
+	for package in DirAccess.get_directories_at(root + CUDA_DIR):
+		var dir := (root + CUDA_DIR + package + "/bin").replace("/", "\\")
+		if DirAccess.dir_exists_absolute(dir) and not have.has(dir):
+			added.append(dir)
+	if added.is_empty():
+		return
+	added.append(path)
+	OS.set_environment("PATH", ";".join(added))
+	Log.log("Supervisor: %d CUDA folders put on the PATH" % (added.size() - 1))
+
+
 func _report(name: String, ok: bool) -> void:
 	_starting.erase(name)
 	states[name] = ok
@@ -165,10 +206,15 @@ func _report(name: String, ok: bool) -> void:
 func _backend_svc() -> Dictionary:
 	## The venv console script (pyproject [project.scripts] backend =
 	## "src:main"); taskkill /T also kills the python host under it.
+	var exe := "backend/.venv/Scripts/backend.exe"
+	var args := ["--wait"] if backend_waits else []
+	if engines.get("python", "") != "":
+		exe = NEWEST_PYTHON
+		args = ["-c", "from src import main; main()"] + args
 	return {
 		"name": "backend",
-		"exe": _root + "backend/.venv/Scripts/backend.exe",
-		"args": PackedStringArray(["--wait"] if backend_waits else []),
+		"exe": _root + exe,
+		"args": PackedStringArray(args),
 		"port": BACKEND_PORT,
 	}
 
@@ -185,15 +231,15 @@ func build_llama_args() -> PackedStringArray:
 		log_args = ["--log-file",
 			_logs + _llama_log_prefix() + "%s.log" % _stamp()]
 	return PackedStringArray([
-		"-m", _root + LLM_MODEL,
-		"--mmproj", _root + LLM_MMPROJ,
+		"-m", _root + _llm_files()[0],
+		"--mmproj", _root + _llm_files()[1],
 		"-ngl", "99",
 		"-ot", "per_layer_token_embd=CPU",
 		"--load-mode", "none",
 		"--lazy-mode", "off",
 		"--fit", "off",
 		"-np", "1",
-		"-c", "8192",
+		"-c", str(context_length),
 		"-b", "1024",
 		"-ub", "1024",
 		"-fa", "auto",
@@ -205,15 +251,23 @@ func build_llama_args() -> PackedStringArray:
 	]) + log_args
 
 
+## The model, its picture encoder and, of the tested one, the second part.
+func _llm_files() -> Array:
+	if engines.get("model", "") != "":
+		return [engines["model"], engines["mmproj"]]
+	return [LLM_MODEL, LLM_MMPROJ, LLM_ENGRAM]
+
+
 func _llama_svc() -> Dictionary:
 	var svc := {
 		"name": "llama-server",
-		"exe": _root + LLAMA_EXE,
+		"exe": _root + (LLAMA_EXE if engines.get("llama", "") == ""
+			else NEWEST_LLAMA_EXE),
 		"args": build_llama_args(),
 		"port": LLAMA_PORT,
 	}
-	svc["check_paths"] = [String(svc["exe"]), _root + LLM_MODEL,
-		_root + LLM_ENGRAM, _root + LLM_MMPROJ]
+	svc["check_paths"] = [String(svc["exe"])] + _llm_files().map(
+		func(file: String) -> String: return _root + file)
 	# B-11: the port opens long before the model answers; only a 200 on
 	# /health means llama-server can actually generate.
 	svc["health_path"] = "/health"
@@ -225,6 +279,15 @@ func _llama_svc() -> Dictionary:
 func _start_service(svc: Dictionary) -> void:
 	var name := String(svc["name"])
 	reap_stale(svc)
+	# One that was just stopped must not be adopted while it dies.
+	var mine := int(_try.get(name, 0)) + 1
+	_try[name] = mine
+	while Time.get_ticks_msec() < int(_freeing.get(name, 0)) \
+			and port_busy(int(svc["port"])):
+		await get_tree().create_timer(0.2).timeout
+		if _try[name] != mine:
+			return
+	_freeing.erase(name)
 	if port_busy(int(svc["port"])):
 		Log.log("Supervisor: port %d busy, adopting existing %s"
 			% [int(svc["port"]), name])
@@ -419,10 +482,6 @@ func _probe_port(port: int) -> bool:
 
 func _probe_health(port: int, path: String) -> int:
 	return http_status(port, path)
-
-
-func _probe_running(name: String) -> bool:
-	return _probes.has(name) and (_probes[name] as Dictionary).has("thread")
 
 
 func _probe_collect(name: String) -> Variant:

@@ -1,5 +1,5 @@
 extends PanelContainer
-## "Audio and video" on the Setup page (R-28): microphone and camera on or off,
+## "User Settings" on the Setup page (R-28): microphone and camera on or off,
 ## which camera, microphone and speakers, and the user's own picture, before
 ## the call starts. The Chat page goes on with all of it.
 ##
@@ -8,6 +8,8 @@ extends PanelContainer
 ## missing, leave() before the Chat page opens its own link.
 
 signal models_state_changed(state: String, message: String)
+signal models_checked(speech: String, llm: String)
+signal tools_received(servers: Array)
 signal places_received(places: Dictionary)
 
 const AudioDevices := preload("res://scripts/ui/audio_devices.gd")
@@ -26,6 +28,7 @@ var _settings := SettingsPanel.new(
 var _audio: AudioDevices
 var _cameras: CameraPicker
 var _self_view: PreviewBox
+var _listed := false   # the backend has said which cameras there are
 
 @onready var _mic: Node = $Lines/Row/Buttons/Mic
 @onready var _camera: Node = $Lines/Row/Buttons/Camera
@@ -34,7 +37,8 @@ var _self_view: PreviewBox
 func _ready() -> void:
 	_tts.player_path = ^"../VoicePlayer"
 	_audio = AudioDevices.new($Lines/Row/Devices/InputRow/MicPicker,
-		$Lines/Row/Devices/OutputRow/SpeakerPicker, $Lines/AudioWarning)
+		$Lines/Row/Devices/OutputRow/SpeakerPicker, $Lines/AudioWarning,
+		_settings)
 	_audio.setup()
 	_tts.mic_list_received.connect(_audio.on_mic_list)
 	_tts.voice_warning.connect(_audio.set_mic_warning)
@@ -42,19 +46,28 @@ func _ready() -> void:
 		_settings)
 	_cameras.setup()
 	_cameras.changed.connect(_refresh)
-	_tts.camera_list_received.connect(_cameras.on_camera_list)
+	_tts.camera_list_received.connect(_on_camera_list)
 	_self_view = PreviewBox.new(SettingsPanel.CAMERA, $Lines/Row/Tile/SelfView,
 		_tts, _settings)
 	_self_view.offline_text = "Starting the camera..."
 	_tts.models_state_changed.connect(models_state_changed.emit)
 	_tts.places_received.connect(places_received.emit)
+	_tts.tools_received.connect(tools_received.emit)
+	_tts.models_checked.connect(models_checked.emit)
 	_tts.set_stt(_settings.settings["stt"])
 	_settings.stt_changed.connect(
 		func() -> void: _tts.set_stt(_settings.settings["stt"]))
+	_tts.set_tools(_settings.tools_opts())
+	_settings.tools_changed.connect(
+		func() -> void: _tts.set_tools(_settings.tools_opts()))
 	_self_view.setup()
 	_settings.bind_name($Lines/Row/Devices/NameRow/NameEdit)
+	_settings.bind_location($Lines/Row/Devices/LocationRow/LocationEdit)
+	_settings.bind_user_language($Lines/Row/Devices/LanguageRow/LanguagePicker)
 	_tts.server_connected.connect(_refresh)
-	_tts.server_disconnected.connect(_refresh)
+	_tts.server_disconnected.connect(func() -> void:
+		_listed = false
+		_refresh())
 	_mic.get_node("Button").pressed.connect(func() -> void:
 		CallOptions.muted = not CallOptions.muted
 		Log.log("Setup: join the call %s"
@@ -62,6 +75,8 @@ func _ready() -> void:
 		_refresh())
 	_camera.get_node("Button").pressed.connect(func() -> void:
 		CallOptions.camera_on = not CallOptions.camera_on
+		Log.log("Setup: join the call with the camera %s"
+			% ("on" if CallOptions.camera_on else "off"))
 		_refresh())
 	_refresh()
 
@@ -106,6 +121,10 @@ func ask_places(llm_port: int) -> void:
 	_tts.ask_places(llm_port)
 
 
+func check_models(llm_port: int) -> void:
+	_tts.check_models(llm_port)
+
+
 func drop_models() -> void:
 	_tts.drop_models()
 
@@ -124,6 +143,18 @@ func leave() -> void:
 		remove_child(_tts)
 
 
+func _on_camera_list(cameras: Array) -> void:
+	CallOptions.has_camera = not cameras.is_empty()
+	_listed = true
+	_cameras.on_camera_list(cameras)
+	_refresh()
+
+
+## Not before the cameras are listed: only then it is sure which one to open.
+func _wants_picture() -> bool:
+	return CallOptions.shows_camera() and _listed
+
+
 func _refresh() -> void:
 	if CallOptions.muted:
 		CallBar.look(_mic, "Unmute", MicButton.ICON_OFF, CallBar.OFF,
@@ -131,16 +162,12 @@ func _refresh() -> void:
 	else:
 		CallBar.look(_mic, "Mute", MicButton.ICON_ON, CallBar.ON,
 			"The microphone is on when the call starts. Click to join muted")
-	if CallOptions.camera_on:
-		CallBar.look(_camera, "Stop camera",
-			preload("res://assets/icons/camera.svg"), CallBar.ON,
-			"The avatar can see you when the call starts. Click to turn the "
-			+ "camera off")
-	else:
-		CallBar.look(_camera, "Camera",
-			preload("res://assets/icons/camera_off.svg"), CallBar.OFF,
-			"Your camera is off when the call starts. Click to turn it on")
-	_settings.set_shown(SettingsPanel.CAMERA, CallOptions.camera_on)
+	var camera := CallOptions.shows_camera()
+	CallBar.look_camera(_camera, camera,
+		"The avatar can see you when the call starts. Click to turn the "
+		+ "camera off" if camera
+		else "Your camera is off when the call starts. Click to turn it on")
+	_settings.set_shown(SettingsPanel.CAMERA, camera)
 	_tts.set_vision(_settings.vision_opts())
-	_tts.set_preview(CallOptions.camera_on and _tts.is_connected_to_server())
+	_tts.set_preview(_wants_picture() and _tts.is_connected_to_server())
 	_self_view.refresh()

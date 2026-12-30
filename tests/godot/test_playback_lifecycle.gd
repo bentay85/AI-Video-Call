@@ -5,7 +5,8 @@ extends SceneTree
 # not declared finished between sentences), that voice_played reporting
 # happens for both "end during playback" and "end after playback" orders,
 # that stop_and_clear silences it, and that an underrun is reported when the
-# buffer is empty, not when it is merely low (R-9).
+# buffer is empty, not when it is merely low (R-9), and that such a gap does
+# not cut off the end of the reply (R-4).
 # Run: Godot --headless --path . --script res://tests/godot/test_playback_lifecycle.gd
 
 const TtsClientScript := preload("res://scripts/tts_client.gd")
@@ -44,6 +45,11 @@ func _seg(id: String, segment: int) -> String:
 func _process(_delta: float) -> bool:
 	match _stage:
 		0:
+			# Stay offline: a backend that another test runs on the same port
+			# would connect and disconnect in the middle of this one. Not
+			# earlier: the client connects in _ready().
+			_tts._want_connection = false
+			_tts._ws = WebSocketPeer.new()
 			# D.2a: a late "end" (no segment ever registered this id,
 			# nothing playing) must still flush its played-pending entry.
 			_tts._on_text_frame(JSON.stringify(
@@ -119,12 +125,31 @@ func _process(_delta: float) -> bool:
 				return false
 			if waited < 300:
 				_fail("underrun reported after %d ms of 500 ms" % waited)
+				return _done()
+			if Time.get_ticks_msec() - _tts._underrun_start_ms < 500:
+				return false   # a gap of half a second
 			_tts._on_text_frame(_seg("voice-3", 1))
 			var more := PackedByteArray()
 			more.resize(24000 * 2 / 4)
 			_tts._on_pcm_frame(more)
 			_expect_eq(_tts._underrun_start_ms, -1, "more sound ends it")
-			_tts.stop_and_clear()
+			_tts._pump_push_queue()
+			# The wait is not part of the stream (R-4): the lips stay with the
+			# sound, and the end is not cut off. (Headless, the clock moves in
+			# steps of 93 ms.)
+			var at: float = _tts.get_stream_position()
+			_expect_eq(at > 0.3 and at < 0.62, true,
+				"after a gap the sound goes on where it stopped (%.2f s)" % at)
+			_tts._on_text_frame(JSON.stringify(
+				{"type": "end", "id": "voice-3", "segments": 2}))
+			_start_ms = Time.get_ticks_msec()
+			_stage = 4
+		4:
+			var played := Time.get_ticks_msec() - _start_ms
+			if _tts.is_speaking() and played < 10000:
+				return false
+			_expect_eq(played >= 130 and played < 2000, true,
+				"the last 250 ms are played after a gap (%d ms)" % played)
 			return _done()
 	return false
 
@@ -136,6 +161,16 @@ func _test_link_lost() -> void:
 	var bytes := PackedByteArray()
 	bytes.resize(24000 * 2 / 4)
 	_tts._on_pcm_frame(bytes)
+	# The face movement (R-7) sits where its utterance starts on the stream.
+	var faces: Array = []
+	_tts.face_received.connect(func(f: Dictionary) -> void: faces.append(f))
+	_tts._utterance_starts["voice-2"] = 1.5
+	for id: String in ["voice-2", "voice-1"]:   # voice-1 is over
+		_tts._on_text_frame(JSON.stringify({"type": "face", "id": id,
+			"start": 0.02, "fps": 25, "names": [], "weights": [], "head": []}))
+	_expect_eq(faces.size(), 1, "movement of dropped audio is dropped too")
+	_expect_eq(is_equal_approx(faces[0]["start_time"], 1.52), true,
+		"movement starts with its audio")
 	_tts._on_link_lost()
 	_expect_eq(lost[0], 1, "link loss is announced")
 	_expect_eq(_tts._active_ids.is_empty(), true, "no utterance left open")

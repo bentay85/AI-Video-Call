@@ -3,24 +3,27 @@ extends RefCounted
 ## User settings persisted in `settings.json` at the project root (R-12).
 ##
 ## What is restorable between runs: chosen avatar, the avatars' names and Kokoro voices, system
-## prompt, the settings of each model, which camera and the transcript's width.
+## prompt, the settings of each model, which camera, microphone and speakers, and the
+## transcript's width.
 ## Saves are atomic (temp file + rename, B-16) and loaded numbers are
 ## clamped to RANGES, so a crash mid-save or a hand edit cannot leave the
-## app running on garbage. Audio
-## devices are deliberately NOT stored (R-21): every run starts on the
-## system default microphone and speakers - device names change with
-## Bluetooth profiles and a stale stored device silently means silence, so
-## the pickers only ever hold a this-run choice. The file is gitignored; a
+## app running on garbage. A stored device that is not connected is replaced
+## by the default one (audio_devices.gd, camera_picker.gd). The file is gitignored; a
 ## missing file is created with the defaults (R-21) and a corrupt one falls
 ## back to them (they mirror the backend's own defaults, see
 ## backend/src/llm.py and voice.py), so first run and hand-edited
 ## files are both safe.
 
 const Log := preload("res://scripts/log.gd")
+const AvatarCatalog := preload("res://scripts/avatar_catalog.gd")
+const Languages := preload("res://scripts/ui/languages.gd")
 
 const DEFAULTS := {
-	"version": 1,           # a file without it is older, see OLD_SILENCE_MS
+	"version": 3,           # of the defaults, see OLD_SILENCE_MS and below it
 	"avatar": "",           # avatar id from chat.gd AVATARS; "" = default (B-17)
+	# R-33: codes of languages.gd, "" = Automatic
+	"user_language": "",
+	"avatar_language": "",
 	# The voice and the name of each avatar, by its id (R-16); "" = the one in
 	# AvatarCatalog
 	"voices": {
@@ -32,6 +35,7 @@ const DEFAULTS := {
 		"woman_v2": "",
 	},
 	"user_name": "User",    # what the avatar calls the user; "" = no name
+	"location": "",         # where the user is, in their words; "" = not told (R-40)
 	"system_prompt": "",    # "" = the default for the avatar on stage
 	"sampling": {
 		"temperature": 0.7,
@@ -39,8 +43,15 @@ const DEFAULTS := {
 		"top_k": 20,
 		"min_p": 0.01,
 		"repeat_penalty": 1.0,
-		"presence_penalty": 1.5,
+		"presence_penalty": 0.0,
 		"max_tokens": 300,
+	},
+	# What Qwen4 remembers (R-39)
+	"context": {
+		"length": 8192,     # tokens; llama-server reserves it at its start
+		"history": "full",  # drop when it is full; "turns": after "turns" turns
+		"turns": 6,
+		"pictures": 1,      # with the latest; 0 = as many as fit
 	},
 	"vad": {
 		"threshold": 0.5,
@@ -49,9 +60,27 @@ const DEFAULTS := {
 		"min_speech_ms": 192,
 		"max_utterance_s": 15,
 	},
+	"tools": {
+		"search": false,    # web search through Exa (R-37)
+	},
+	# MCP servers (R-36): {"name", "target": address or command, "token", "ask"}
+	"servers": [],
+	# Newer versions and another model (R-38), see setup/newest.gd
+	"advanced": {
+		"enabled": false,
+		"llama": false,     # the newest instead of the tested one
+		"python": false,
+		"model": "",        # path from the root, "" = the tested one
+		"works": "",        # the last choice that passed the check, as JSON
+	},
+	"echo": {
+		"enabled": true,    # takes the speakers out of the microphone (R-34)
+	},
+	"wake": {
+		"enabled": false,   # answers only after its name was said (R-35)
+	},
 	"stt": {
 		"device": "gpu",    # or "cpu"
-		"punctuation": true,
 	},
 	"tts": {
 		"speed": 1.0,
@@ -64,10 +93,16 @@ const DEFAULTS := {
 	},
 	# Vision (R-18): the index of the webcam and the largest picture the model
 	# gets (R-21). Whether it or screen sharing is
-	# on is not stored: every call starts without either (R-26).
+	# on is not stored (R-26).
 	"vision": {
 		"camera": 0,
 		"megapixels": 0.5,
+	},
+	# What was picked last, by name (R-21); "" = the default one.
+	"devices": {
+		"camera": "",
+		"microphone": "",
+		"speakers": "",
 	},
 }
 
@@ -80,6 +115,10 @@ const OLD_SAMPLING := {"temperature": 0.0, "top_p": 1.0}
 ## The pause that ended a turn by default (R-31), written to every settings.json
 ## before the files had a version: load it as unset there.
 const OLD_SILENCE_MS := 500
+## Up to version 1 old turns were dropped after this many by default (R-39).
+const OLD_TURNS := 6
+## Up to version 2 this was the default; it made the replies go on (R-44).
+const OLD_PRESENCE := 1.5
 
 ## Allowed [min, max] for numeric settings, also of the controls in
 ## settings_window.gd. Out-of-range stored values are
@@ -93,6 +132,11 @@ const RANGES := {
 		"repeat_penalty": [1.0, 2.0],
 		"presence_penalty": [0.0, 2.0],
 		"max_tokens": [32, 2048],
+	},
+	"context": {
+		"length": [8192, 131072],
+		"turns": [1, 200],
+		"pictures": [0, 20],
 	},
 	"vad": {
 		"threshold": [0.05, 0.95],
@@ -131,7 +175,7 @@ static func logs_enabled(path: String) -> bool:
 ## Load with defaults filled in for anything missing or of the wrong type.
 ## A missing file is written out with the defaults, so the user can inspect
 ## and hand-edit it after the first run (R-21). Keys in the file that are not
-## in DEFAULTS (for example an older build's stored audio devices) are
+## in DEFAULTS (for example from an older build) are
 ## dropped on the next save.
 static func load_settings(path: String) -> Dictionary:
 	var out: Dictionary = DEFAULTS.duplicate(true)
@@ -168,6 +212,7 @@ static func load_settings(path: String) -> Dictionary:
 							_coerce(got[sub], want[sub]))
 		else:
 			out[key] = _coerce(got, want)
+	out["servers"] = _servers(out["servers"])
 	var sampling: Dictionary = out["sampling"]
 	var stored: Variant = data.get("sampling")
 	if stored is Dictionary and not stored.has("top_k") \
@@ -180,7 +225,42 @@ static func load_settings(path: String) -> Dictionary:
 		out["vad"]["min_silence_ms"] = DEFAULTS["vad"]["min_silence_ms"]
 		Log.log("SettingsStore: the old default pause of %d ms is now %d ms"
 			% [OLD_SILENCE_MS, out["vad"]["min_silence_ms"]])
+	var context: Dictionary = out["context"]
+	if int(out["version"]) < 2 and context["history"] == "turns" \
+			and context["turns"] == OLD_TURNS:
+		context["history"] = DEFAULTS["context"]["history"]
+		Log.log("SettingsStore: old turns are now dropped when the context is "
+			+ "full, not after %d" % OLD_TURNS)
+	if int(out["version"]) < 3 \
+			and is_equal_approx(out["sampling"]["presence_penalty"], OLD_PRESENCE):
+		out["sampling"]["presence_penalty"] = DEFAULTS["sampling"]["presence_penalty"]
+		Log.log("SettingsStore: the presence penalty is now off, not %.1f"
+			% OLD_PRESENCE)
+	if data.has("language"):
+		_split_language(out, data)
+	out["version"] = DEFAULTS["version"]
 	return out
+
+
+## There was one language, the predominant one, and a switch to keep to it. The
+## avatar keeps the voice it had with them (R-33).
+static func _split_language(out: Dictionary, data: Dictionary) -> void:
+	var old := str(data["language"])
+	if not Languages.ALL.has(old):
+		old = "en"
+	var spoken := old if Languages.spoken().has(old) else "en"
+	for i in AvatarCatalog.AVATARS.size():
+		var id: String = AvatarCatalog.AVATARS[i]["id"]
+		var voice := AvatarCatalog.voice_for(i, out["voices"][id], spoken)
+		out["voices"][id] = "" if voice == AvatarCatalog.default_voice(i) \
+			else voice
+	var languages: Variant = data.get("languages")
+	if languages is Dictionary and languages.get("one") is bool \
+			and languages["one"]:
+		out["user_language"] = old if Languages.heard().has(old) else ""
+		out["avatar_language"] = spoken
+	Log.log("SettingsStore: the language %s is now: user \"%s\", avatar \"%s\", voices %s"
+		% [old, out["user_language"], out["avatar_language"], out["voices"]])
 
 
 ## Atomic save (B-16): write <path>.tmp, then rename it over <path>. A crash
@@ -221,11 +301,29 @@ static func _clamp(section: String, key: String, value: Variant) -> Variant:
 
 ## Keep stored values usable: JSON turns everything into float/string, and
 ## hand-edited files can hold anything. Defaults win on mismatch.
+## The usable entries of a hand-edited list, with every field.
+static func _servers(stored: Array) -> Array:
+	var out := []
+	for entry: Variant in stored:
+		if not (entry is Dictionary):
+			continue
+		var server := {"name": _coerce(entry.get("name"), ""),
+			"target": _coerce(entry.get("target"), ""),
+			"token": _coerce(entry.get("token"), ""),
+			"ask": _coerce(entry.get("ask"), true)}
+		if server["name"] != "" and server["target"] != "" and not out.any(
+				func(s: Dictionary) -> bool: return s["name"] == server["name"]):
+			out.append(server)
+	return out
+
+
 static func _coerce(got: Variant, want: Variant) -> Variant:
 	if want is String:
 		return got if got is String else want
 	if want is bool:
 		return got if got is bool else want
+	if want is Array:
+		return got if got is Array else want.duplicate()
 	if want is int:
 		if got is int or got is float:
 			return int(got)

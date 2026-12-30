@@ -177,6 +177,11 @@ class VADIterator:
         return None
 
 
+# Speech while the avatar speaks must be this loud, measured against the user's
+# last turns, or it is the avatar's own voice that the echo canceller left.
+BARGE_IN_LEVEL = 0.2
+
+
 class UtteranceTracker:
     """Gates raw mic chunks into complete utterances.
 
@@ -200,8 +205,14 @@ class UtteranceTracker:
                  preroll_chunks: int = PREROLL_CHUNKS,
                  min_utterance_s: float = MIN_UTTERANCE_S,
                  min_speech_windows: int = MIN_SPEECH_WINDOWS,
-                 max_utterance_s: float = MAX_UTTERANCE_S):
+                 max_utterance_s: float = MAX_UTTERANCE_S,
+                 learning: Callable[[], bool] = lambda: False,
+                 audible: Callable[[], bool] = lambda: False):
         self.vad = vad
+        self._learning = learning    # the echo canceller, the room
+        # The first sentences of a reply play while the rest is still made,
+        # in the state "thinking"
+        self._audible = audible
         self._on_utterance = on_utterance
         self._on_barge_in = on_barge_in
         self._on_level = on_level
@@ -215,6 +226,11 @@ class UtteranceTracker:
         self._confirmed = False      # it lasted long enough to be speech
         self.configure(min_speech_windows, max_utterance_s)
         self._run = 0                # speech windows without a gap
+        self._run_level = 0.0        # the loudest of them
+        self._over_avatar = False    # it began while the avatar spoke
+        self._level = 0.0            # the loudest window of the utterance
+        self._levels: collections.deque[float] = collections.deque(maxlen=5)
+        self._quiet = 0
         self._noises = 0
         # Wall time the VADIterator fired its last "end" event (0.0 when no
         # utterance has closed yet). The real end of speech is ~min_silence
@@ -249,7 +265,8 @@ class UtteranceTracker:
 
     def feed(self, chunk: np.ndarray) -> None:
         """Process one MIC_BLOCK-sample float32 mono chunk (mic thread)."""
-        self._on_level(min(1.0, float(np.sqrt(np.mean(chunk ** 2))) * 8.0))
+        level = float(np.sqrt(np.mean(chunk ** 2)))
+        self._on_level(min(1.0, level * 8.0))
 
         if not self._in_speech:
             self._preroll.append(chunk)
@@ -267,9 +284,10 @@ class UtteranceTracker:
                 return
             self._in_speech = True
             self._confirmed = False
-            self._run = 0
+            self._run, self._level = 0, level
+            self._over_avatar = self._avatar_talks()
             self._utterance = list(self._preroll)
-            self._confirm()
+            self._confirm(level)
         elif self._in_speech and event and "end" in event:
             if not self._confirmed:
                 self._drop_noise()
@@ -278,8 +296,9 @@ class UtteranceTracker:
             self._finalize()
         elif self._in_speech:
             self._utterance.append(chunk)
+            self._level = max(self._level, level)
             if not self._confirmed:
-                self._confirm()
+                self._confirm(level)
 
         if self._in_speech and (
                 len(self._utterance) * MIC_BLOCK / MIC_SR > self._max_s):
@@ -288,20 +307,41 @@ class UtteranceTracker:
             self.end_detected_at = time.time()
             self._finalize()
 
-    def _confirm(self) -> None:
+    def _confirm(self, level: float) -> None:
         """Count the latest window; enough in a row make it speech."""
         if self.vad.prob >= self.vad.threshold:
+            self._run_level = max(level, self._run_level if self._run else 0.0)
             self._run += 1
         elif self.vad.prob < self.vad.neg_threshold:
             self._run = 0
             # still only noise: keep no more of it than before any start
             del self._utterance[:-self._preroll.maxlen]
-        if self._run < self._min_run:
+        if self._run < self._min_run or self._is_echo():
             return
         self._confirmed = True
         if self.state in ("thinking", "speaking"):
             self._on_barge_in()
         self._set_state("listening")
+
+    def _avatar_talks(self) -> bool:
+        return self.state == "speaking" or self._audible()
+
+    def _is_echo(self) -> bool:
+        """Too quiet for the user, while the avatar speaks (R-34)."""
+        if not self._over_avatar and not self._avatar_talks():
+            return False
+        if self._levels:
+            usual = float(np.median(self._levels))
+            echo = self._run_level < BARGE_IN_LEVEL * usual
+        else:
+            usual, echo = 0.0, self._learning()
+        if echo and self._run == self._min_run:
+            self._quiet += 1
+            if self._quiet == 1 or self._quiet % 20 == 0:
+                logger.info("speech at level %.4f does not interrupt the "
+                            "avatar, the user's is %.4f (%d so far)",
+                            self._run_level, usual, self._quiet)
+        return echo
 
     def _drop_noise(self) -> None:
         self._in_speech = False
@@ -331,5 +371,6 @@ class UtteranceTracker:
             self._set_state("listening")
             return
         logger.info(f"Utterance captured: {duration:.1f}s, peak {peak:.2f}")
+        self._levels.append(self._level)
         self._on_utterance(audio)
         self._set_state("thinking")

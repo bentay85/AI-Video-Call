@@ -1,13 +1,14 @@
 extends RefCounted
 ## One line over the avatar for what the user must know while the transcript
 ## is closed (R-20): a passing notice, or a warning that stays until it is
-## over (the microphone delivers no sound).
+## over (the microphone delivers no sound), or what the user has to wait for.
 
 const SHOW_S := 8.0
 
 var _box: Control
 var _label: Label
 var _warning := ""
+var _status := ""
 var _left := 0.0
 
 
@@ -26,15 +27,25 @@ func show(text: String) -> void:
 ## "" = over.
 func set_warning(text: String) -> void:
 	_warning = text
+	_show_lasting()
+
+
+## What the user has to wait for, unless something more important is shown.
+func set_status(text: String) -> void:
+	if text != _status:
+		_status = text
+		_show_lasting()
+
+
+func _show_lasting() -> void:
 	if _left <= 0.0:
-		_update(_warning)
+		_update(_status if _warning.is_empty() else _warning)
 
 
 func poll(delta: float) -> void:
 	if _left > 0.0:
 		_left -= delta
-		if _left <= 0.0:
-			_update(_warning)
+		_show_lasting()
 
 
 func _update(text: String) -> void:

@@ -1,7 +1,7 @@
 extends RefCounted
 ## The Kokoro voice dropdown (R-16). The catalog comes from the backend
-## ("voices" request), limited to the English voices of the chosen avatar's
-## gender (AvatarCatalog.offers). The voice in use is selected
+## ("voices" request), limited to the voices of the chosen avatar's gender and,
+## unless it is Automatic, of its language (AvatarCatalog.offers, R-33). The voice in use is selected
 ## (AvatarCatalog.voice_for): the stored pick, one for each avatar, or
 ## the avatar's default.
 ##
@@ -9,10 +9,13 @@ extends RefCounted
 
 const Log := preload("res://scripts/log.gd")
 const AvatarCatalog := preload("res://scripts/avatar_catalog.gd")
+const Languages := preload("res://scripts/ui/languages.gd")
 const SettingsPanel := preload("res://scripts/ui/settings_panel.gd")
 
 ## Kokoro voice-id naming: first letter = accent, second = gender (m/f).
-const VOICE_ACCENTS := {"a": "American", "b": "British"}
+const VOICE_ACCENTS := {"a": "American", "b": "British", "z": "Chinese",
+	"j": "Japanese", "e": "Spanish", "f": "French", "i": "Italian",
+	"p": "Brazilian", "h": "Hindi"}
 
 ## Everything the backend can speak, also what is not offered; empty until it answers.
 var catalog := PackedStringArray()
@@ -38,20 +41,21 @@ func on_voice_list(voices: PackedStringArray) -> void:
 	refresh()
 
 
-## List the voices the avatar can have, ordered by accent, then name. Before
+## List the voices the avatar can have, the English ones first, then by accent and name. Before
 ## the backend has answered that is only the one in use.
 func refresh() -> void:
 	var avatar := AvatarCatalog.index_for(String(_settings.settings["avatar"]))
+	var language := _settings.avatar_language()
 	var picked := _settings.picked_voice()
-	if not picked.is_empty() and (not AvatarCatalog.offers(avatar, picked)
+	if not picked.is_empty() and (not AvatarCatalog.offers(avatar, picked, language)
 			or not (catalog.is_empty() or catalog.has(picked))):
 		Log.log("Setup: voice %s does not fit or is gone, back to the default" % picked)
 		picked = ""
 		_settings.pick_voice("")
-	var in_use := AvatarCatalog.voice_for(avatar, picked)
+	var in_use := AvatarCatalog.voice_for(avatar, picked, language)
 	var known := [in_use] if catalog.is_empty() else Array(catalog)
 	var order := known.filter(func(v: String) -> bool:
-		return AvatarCatalog.offers(avatar, v))
+		return AvatarCatalog.offers(avatar, v, language))
 	order.sort_custom(_compare_voices)
 	voice_ids = PackedStringArray(order)
 	_picker.clear()
@@ -82,7 +86,7 @@ static func _voice_pretty_name(voice: String) -> String:
 	return name.replace("_", " ").to_pascal_case()
 
 
-## By accent, then by name.
+## English first, then by accent, then by name.
 static func _compare_voices(a: String, b: String) -> bool:
-	return [_accent(a), _voice_pretty_name(a)] \
-		< [_accent(b), _voice_pretty_name(b)]
+	return [not Languages.speaks("en", a), _accent(a), _voice_pretty_name(a)] \
+		< [not Languages.speaks("en", b), _accent(b), _voice_pretty_name(b)]

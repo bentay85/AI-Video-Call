@@ -24,6 +24,8 @@ class FakeServices extends Node:
 	var starts := 0
 	var stopped := []
 	var start_llama := true
+	var context_length := 8192
+	var engines := {}
 	func stop(n: String) -> void:
 		stopped.append(n)
 		states.erase(n)
@@ -59,6 +61,7 @@ func _run() -> void:
 	_test_texts()
 	_test_python_packages()
 	_test_driver()
+	_test_own_uv()
 	_test_licenses()
 	_make_files()
 	_stub = OS.create_process(ProjectSettings.globalize_path(
@@ -123,6 +126,29 @@ func _test_driver() -> void:
 
 ## Everything can be read before it is downloaded; the Python list names each
 ## installed package with its version.
+## R-23: one on PATH, of any version, is not used.
+func _test_own_uv() -> void:
+	var path := OS.get_environment("PATH")
+	for dir in ["elsewhere", "bin/uv"]:
+		DirAccess.make_dir_recursive_absolute(_root + dir)
+	_write(_root + "elsewhere/uv.exe", "x".to_utf8_buffer())
+	OS.set_environment("PATH", _root + "elsewhere;" + path)
+	_expect(Requirements.find_on_path("uv.exe") == _root + "elsewhere/uv.exe",
+		"there is a uv on PATH")
+	var items: Array = JSON.parse_string(FileAccess.get_file_as_string(
+		"res://requirements.json"))["items"]
+	var uv: Dictionary = items.filter(
+		func(i: Dictionary) -> bool: return i["id"] == "uv")[0]
+	_expect(Requirements.problem(uv, _root) == Requirements.MISSING,
+		"but the app wants its own")
+	_write(_root + "bin/uv/uv.exe", "x".to_utf8_buffer())
+	_write(_root + "bin/uv/" + Requirements.MARKER,
+		String(uv["build"]).to_utf8_buffer())
+	_expect(Requirements.problem(uv, _root) == "", "which is then complete")
+	DirAccess.remove_absolute(_root + "bin/uv/uv.exe")
+	DirAccess.remove_absolute(_root + "bin/uv/" + Requirements.MARKER)
+	OS.set_environment("PATH", path)
+
 func _test_licenses() -> void:
 	for item in Requirements.load_items("res://" + Requirements.MANIFEST):
 		var all: Array = item.get("licenses", [])
@@ -150,7 +176,7 @@ func _test_python_packages() -> void:
 	_write(_root + "venv/run.exe", "x".to_utf8_buffer())
 	var lock := "[[package]]\nname = \"my-lib\"\nversion = \"%s\"\n\n" \
 		+ "[[package]]\nname = \"backend\"\nversion = \"0.1.0\"\n" \
-		+ "dependencies = [\n    { name = \"my-lib\" },%s\n]\n"
+		+ "dependencies = [\n    { name = \"my-lib\", extra = [\"gpu\"] },%s\n]\n"
 	_write(_root + "uv.lock", (lock % ["1.0", ""]).to_utf8_buffer())
 	_set_up_in("D:/elsewhere/backend/")
 	_expect(Requirements.problem(item, _root) == Requirements.MOVED,
@@ -618,6 +644,24 @@ func _test_load_and_start() -> void:
 	_expect(not _page._start_btn.disabled
 		and _page._start_btn.theme_type_variation == "PrimaryButton",
 		"Start lights up: %s" % _page._summary.text)
+	# R-39: another context length loads Qwen4 again, once the settings close
+	var window: Control = _page._settings_window
+	_page._show_settings(true)
+	_page._call.settings().set_value("context", "length", 16384)
+	var before := fake.starts
+	_expect(fake.starts == before and _page._loaded, "not at every choice")
+	_page._show_settings(false)
+	_expect(not window.visible and fake.context_length == 16384
+		and fake.starts == before + 1 and fake.stopped.has("llama-server")
+		and _page._loading, "Qwen4 is loaded with another context")
+	fake.report("llama-server", true)
+	link._on_text_frame('{"type": "models", "state": "ready"}')
+	_expect(_page._loaded, "and the call can start again")
+	_page._show_settings(true)
+	_page._show_settings(false)
+	_expect(fake.starts == before + 1, "only when the length changed")
+	_test_advanced(fake, link)
+	fake.stopped.clear()
 	fake.report("llama-server", false, "stopped")
 	_expect(_page._start_btn.text == "Try again" and not _page._loaded,
 		"a service that dies takes that back")
@@ -654,6 +698,107 @@ func _test_load_and_start() -> void:
 	fake.free()
 	OS.set_environment("TALKAVATAR_NO_SPAWN", "1")
 	OS.set_environment("TALKAVATAR_SETTINGS", "")
+
+## R-38: a newer llama.cpp and another model are tried out before the call can
+## start; what does not work is not used any more.
+func _test_advanced(fake: FakeServices, link: Node) -> void:
+	var settings: Object = _page._call.settings()
+	var advanced: Control = _page._settings_window.advanced
+	_write_text("bin/llama.cpp-newest/build.txt", "b99-cuda12.4")
+	_make_model("Other", "other.gguf")
+	_make_model("Other", "mmproj.gguf", true)
+	_make_model("Blind", "blind.gguf")
+	_page._show_settings(true)
+	_expect(not advanced._rows.visible, "off at first")
+	_page._settings_window.controls["advanced/enabled"].button_pressed = true
+	var models: OptionButton = advanced.pickers["model"]
+	_expect(advanced._rows.visible and models.item_count == 3
+		and models.is_item_disabled(1) and not models.is_item_disabled(2),
+		"the models are offered, not one that cannot see")
+	models.select(2)
+	models.item_selected.emit(2)
+	advanced.pickers["newest-llama"].select(1)
+	advanced.pickers["newest-llama"].item_selected.emit(1)
+	fake.stopped.clear()
+	var starts := fake.starts
+	_page._show_settings(false)
+	_expect(fake.stopped == ["llama-server"] and fake.starts == starts + 1
+		and fake.engines["llama"] == "b99-cuda12.4"
+		and fake.engines["model"] == "models/Other/other.gguf"
+		and fake.engines["mmproj"] == "models/Other/mmproj.gguf",
+		"both are loaded: %s" % fake.engines)
+	link._on_text_frame('{"type": "models", "state": "ready"}')
+	fake.report("llama-server", true)
+	_expect(_page._checking > 0 and _page._start_btn.disabled,
+		"and tried out first")
+	link._on_text_frame('{"type": "checked", "speech": "", "llm": ""}')
+	_expect(_page._loaded and _page._checking == 0, "they work")
+	_page._show_settings(true)
+	_page._show_settings(false)
+	_expect(_page._loaded, "nothing is loaded again")
+	# A newer llama.cpp that does not work: the model that did is kept
+	_write_text("bin/llama.cpp-newest/build.txt", "b100-cuda12.4")
+	_page._show_settings(true)
+	_page._show_settings(false)
+	link._on_text_frame('{"type": "models", "state": "ready"}')
+	fake.report("llama-server", true)
+	link._on_text_frame('{"type": "checked", "speech": "", "llm": "is blind"}')
+	_expect(_page._loading and fake.engines["llama"] == ""
+		and fake.engines["model"] != ""
+		and not settings.settings["advanced"]["llama"],
+		"the tested llama.cpp is used again: %s" % fake.engines)
+	link._on_text_frame('{"type": "models", "state": "ready"}')
+	fake.report("llama-server", false, "no memory")
+	_expect(fake.engines["model"] == "" and _page._loading,
+		"and the tested model when that does not start")
+	link._on_text_frame('{"type": "models", "state": "ready"}')
+	fake.report("llama-server", true)
+	_expect(_page._loaded and _page._summary.text.contains("other.gguf")
+		and _page._summary.text.contains("no memory"),
+		"which the page says: %s" % _page._summary.text)
+	_page._fell_back = ""
+	settings.set_value("advanced", "enabled", false)
+
+
+func _write_text(path: String, text: String) -> void:
+	DirAccess.make_dir_recursive_absolute((_root + path).get_base_dir())
+	var f := FileAccess.open(_root + path, FileAccess.WRITE)
+	f.store_string(text)
+	f.close()
+
+
+## The start of a GGUF file.
+func _make_model(folder: String, file: String, eyes := false) -> void:
+	_write_text("models/%s/%s" % [folder, file], "")
+	var f := FileAccess.open("%smodels/%s/%s" % [_root, folder, file],
+		FileAccess.WRITE)
+	f.store_buffer("GGUF".to_ascii_buffer())
+	f.store_32(3)
+	f.store_64(0)
+	f.store_64(4)
+	_put(f, "general.architecture")
+	f.store_32(8)
+	_put(f, "clip" if eyes else "llama")
+	_put(f, "general.tags")
+	f.store_32(9)
+	f.store_32(8)
+	f.store_64(2)
+	_put(f, "a")
+	_put(f, "b")
+	_put(f, "clip.has_vision_encoder" if eyes else "llama.context_length")
+	f.store_32(7 if eyes else 4)
+	if eyes:
+		f.store_8(1)
+	else:
+		f.store_32(4096)
+	_put(f, "tokenizer.ggml.model")
+	f.close()
+
+
+func _put(f: FileAccess, text: String) -> void:
+	f.store_64(text.length())
+	f.store_buffer(text.to_utf8_buffer())
+
 
 ## R-24: where each model runs, and a warning for what is not on the graphics
 ## card although it should be.
@@ -702,7 +847,7 @@ func _test_places(link: Node) -> void:
 		== "Graphics card", "a changed setting shows, Qwen4 stays as it was")
 	_places(link, "gpu", false, "none", false, int(10.09 * gib))
 	_expect(_place("stt") == "Not loaded" and _page._summary.text.contains(
-		"Nemotron did not load, so the microphone cannot be used"),
+		"Cohere did not load, so the microphone cannot be used"),
 		"missing speech-to-text is not called loaded: %s" % _page._summary.text)
 	_places(link, "gpu", false, "gpu", false, 0)
 	_expect(_place("qwen") == "Processor" and _page._summary.text.contains(
@@ -797,25 +942,57 @@ func _test_call_card() -> void:
 	var row: Node = _page._call.get_node("Lines/Row")
 	var view: Control = row.get_node("Tile/SelfView")
 	_expect(row.get_node("Buttons/Mic/Label").text == "Mute" and not CallOptions.muted
-		and row.get_node("Buttons/Camera/Label").text == "Camera"
+		and row.get_node("Buttons/Camera/Label").text == "Stop camera"
 		and row.get_node("Buttons/Mic/Button").theme_type_variation == "RoundOn"
-		and row.get_node("Buttons/Camera/Button").theme_type_variation == "RoundOff"
-		and view.get_node("Initials").visible,
-		"unmuted and without the camera by default")
+		and row.get_node("Buttons/Camera/Button").theme_type_variation == "RoundOn"
+		and not view.get_node("Initials").visible,
+		"unmuted and with the camera by default")
 	row.get_node("Buttons/Mic/Button").pressed.emit()
 	_expect(CallOptions.muted and row.get_node("Buttons/Mic/Label").text == "Unmute"
 		and row.get_node("Buttons/Mic/Button").theme_type_variation == "RoundOff",
 		"join muted")
+	row.get_node("Buttons/Camera/Button").pressed.emit()
+	_expect(not CallOptions.camera_on and view.get_node("Initials").visible,
+		"join without the camera")
 	row.get_node("Buttons/Camera/Button").pressed.emit()
 	_expect(CallOptions.camera_on
 		and row.get_node("Buttons/Camera/Button").theme_type_variation == "RoundOn"
 		and not view.get_node("Initials").visible
 		and view.get_node("PreviewText").text.contains("Starting the camera"),
 		"the camera's tile, before the backend is up")
+	var link: Node = _page._call._tts
+	link.camera_list_received.emit([])
+	var button: Button = row.get_node("Buttons/Camera/Button")
+	_expect(button.disabled and not CallOptions.shows_camera()
+		and row.get_node("Buttons/Camera/Label").text == "No camera"
+		and view.get_node("Initials").visible, "no camera: it cannot be used")
+	link.camera_list_received.emit([{"index": 0, "name": "Front"}])
+	_expect(not button.disabled and CallOptions.shows_camera()
+		and link._vision["source"] == "webcam", "one is plugged in: it is on")
+	button.pressed.emit()
+	link.camera_list_received.emit([])
+	link.camera_list_received.emit([{"index": 0, "name": "Front"}])
+	_expect(not CallOptions.shows_camera() and link._vision["source"] == "off",
+		"not if the user had switched it off")
+	button.pressed.emit()
+	link.server_disconnected.emit()
+	_expect(CallOptions.shows_camera() and not _page._call._wants_picture(),
+		"no camera is opened before they are listed")
+	link.camera_list_received.emit([{"index": 0, "name": "Front"}])
+	_expect(_page._call._wants_picture(), "then it is")
 	var name_edit: LineEdit = row.get_node("Devices/NameRow/NameEdit")
 	_expect(name_edit.text == "User", "the name is asked for here, too")
 	name_edit.text_changed.emit("Ada Lovelace")
 	_expect(view.get_node("Initials/Label").text == "AL", "initials at once")
+	var location: LineEdit = row.get_node("Devices/LocationRow/LocationEdit")
+	location.text_changed.emit("Singapore")
+	_expect(_page._call.settings().location() == "Singapore"
+		and _page._call.settings().full_prompt().contains("is in Singapore:"),
+		"and the location")
+	var language: OptionButton = row.get_node("Devices/LanguageRow/LanguagePicker")
+	language.item_selected.emit(3)
+	_expect(_page._call.settings().user_language() == "ja", "and the language")
+	language.item_selected.emit(0)
 	var speakers: AudioDevices = _page._call._audio
 	speakers.populate_output_picker(PackedStringArray(["Default", "Speakers (A)"]))
 	speakers._speaker_picker.item_selected.emit(1)
@@ -832,8 +1009,8 @@ func _test_settings() -> void:
 	_expect(not window.visible, "the settings are closed at first")
 	button.pressed.emit()
 	await process_frame
-	_expect(window.visible and window.tabs.keys() == ["qwen", "nemotron",
-		"kokoro", "silero", "logs"], "the button opens them, a page for each model")
+	_expect(window.visible and window.tabs.keys() == ["qwen", "memory", "cohere",
+		"kokoro", "silero", "tools", "advanced", "logs"], "the button opens them, a page for each model")
 	for size in [Vector2i(760, 600), Vector2i(1280, 1360)]:
 		root.size = size
 		await process_frame
@@ -850,8 +1027,9 @@ func _test_settings() -> void:
 	_page._avatar.select_avatar(1)
 	_expect(window.prompt_edit.text == prompt and not prompt.contains("Jane"),
 		"another avatar leaves the prompt alone: %s" % prompt)
-	window.controls["stt/punctuation"].button_pressed = false
-	_expect(_page._call._tts._stt["punctuation"] == false,
+	window.controls["stt/device"].select(1)
+	window.controls["stt/device"].item_selected.emit(1)
+	_expect(_page._call._tts._stt["device"] == "cpu",
 		"the backend hears of speech-to-text at once")
 	button.pressed.emit()
 	_expect(not window.visible, "the button closes them again")

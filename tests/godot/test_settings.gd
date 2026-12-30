@@ -8,6 +8,7 @@ extends SceneTree
 # exists (mics frames are fed directly).
 # Run: Godot --headless --path . --script res://tests/godot/test_settings.gd
 
+const CallOptions := preload("res://scripts/ui/call_options.gd")
 const SCRATCH := "user://test_settings_scratch.json"
 
 var _failures: int = 0
@@ -116,12 +117,44 @@ func _test_store() -> void:
 	SettingsStore.save_settings(SCRATCH, quicker)
 	_expect_eq(SettingsStore.load_settings(SCRATCH)["vad"]["min_silence_ms"],
 		500, "the same pause chosen later is kept")
-	SettingsStore.save_settings(SCRATCH, {"stt": {"device": 3,
-		"punctuation": "no"}, "tts": {"speed": 9}, "ui": {"transcript_width": 5}})
+	# R-39: and the 6 turns that were the default up to version 1
+	for old: Array in [[1, "turns", 6, "full"], [1, "turns", 9, "turns"],
+			[1, "full", 6, "full"], [2, "turns", 6, "turns"]]:
+		SettingsStore.save_settings(SCRATCH, {"version": old[0],
+			"context": {"history": old[1], "turns": old[2]}})
+		var now := SettingsStore.load_settings(SCRATCH)
+		_expect_eq([now["context"]["history"], now["context"]["turns"],
+			now["version"]], [old[3], old[2], 3], "history of %s" % [old])
+	# R-33: the predominant language, and the switch to keep to it
+	for old: Array in [["en", false, "", ["", "", "", ""]],
+			["en", false, "bm_daniel", ["", "", "bm_daniel", ""]],
+			["zh", false, "", ["", "", "zm_yunxi", "zf_xiaoxiao"]],
+			["ja", true, "", ["ja", "ja", "jm_kumo", "jf_alpha"]],
+			["fr", false, "", ["", "", "ff_siwis", "ff_siwis"]],
+			["de", true, "", ["de", "en", "", ""]],
+			["hi", true, "", ["", "hi", "hm_omega", "hf_alpha"]]]:
+		SettingsStore.save_settings(SCRATCH, {"version": 3, "language": old[0],
+			"languages": {"one": old[1]}, "voices": {"man_v2": old[2]}})
+		var split := SettingsStore.load_settings(SCRATCH)
+		SettingsStore.save_settings(SCRATCH, split)
+		_expect_eq([split["user_language"], split["avatar_language"]]
+			+ split["voices"].values(), old[3], "languages of %s" % [old])
+		_expect(SettingsStore.load_settings(SCRATCH) == split, "converted once")
+	for old: Array in [[2, 1.5, 0.0], [2, 0.7, 0.7], [3, 1.5, 1.5]]:
+		SettingsStore.save_settings(SCRATCH, {"version": old[0],
+			"sampling": {"presence_penalty": old[1]}})
+		_expect_eq(SettingsStore.load_settings(SCRATCH)["sampling"][
+			"presence_penalty"], old[2], "presence penalty of %s" % [old])
+	SettingsStore.save_settings(SCRATCH, {"context": {"length": 100,
+		"history": 4, "turns": 999.0, "pictures": 3.0}})
+	_expect_eq(SettingsStore.load_settings(SCRATCH)["context"], {"length": 8192,
+		"history": "full", "turns": 200, "pictures": 3}, "so is the context")
+	SettingsStore.save_settings(SCRATCH, {"stt": {"device": 3},
+		"tts": {"speed": 9}, "ui": {"transcript_width": 5}})
 	var odd := SettingsStore.load_settings(SCRATCH)
-	_expect_eq([odd["stt"]["device"], odd["stt"]["punctuation"],
+	_expect_eq([odd["stt"]["device"],
 		odd["tts"]["speed"], odd["ui"]["transcript_width"]],
-		["gpu", true, 2.0, 240], "bad model settings are repaired")
+		["gpu", 2.0, 240], "bad model settings are repaired")
 	SettingsStore.save_settings(SCRATCH, {"sampling":
 		{"temperature": 0.0, "top_p": 0.8}})
 	_expect_eq(SettingsStore.load_settings(SCRATCH)["sampling"]["temperature"],
@@ -177,6 +210,7 @@ func _test_store() -> void:
 var _main: Node = null
 
 func _scene_with(path: String) -> Node:
+	CallOptions.camera_on = false   # switched on below
 	var m = load("res://scenes/chat.tscn").instantiate()
 	var sup = m.get_node_or_null("Supervisor")
 	if sup != null:
@@ -229,13 +263,15 @@ func _test_mutation() -> void:
 func _test_models() -> void:
 	var window: Control = _main._settings_window
 	_expect_eq(window.tabs.values().map(func(b: Button) -> String: return b.text),
-		["General", "Qwen4", "Nemotron", "Kokoro", "Silero", "Logs"], "the pages")
+		["General", "Qwen4", "Memory", "Cohere", "Kokoro", "Silero", "Tools", "Logs"], "the pages")
 	for id: String in window.tabs:
 		window.tabs[id].pressed.emit()
 		_expect_eq(window.pages.keys().filter(
 			func(p: String) -> bool: return window.pages[p].visible), [id],
 			"%s shows its page only" % id)
 	var before := SettingsStore.DEFAULTS.duplicate(true)
+	var turns: Control = window.controls["context/turns"].get_parent()
+	_expect(not turns.visible, "R-39: no number of turns by default")
 	for id: String in window.controls:
 		var control: Control = window.controls[id]
 		var section := id.get_slice("/", 0)
@@ -249,22 +285,105 @@ func _test_models() -> void:
 			control.item_selected.emit(1)
 		_expect(_main._settings_panel.settings[section][key]
 			!= before[section][key], "%s is stored" % id)
+	_expect(turns.visible, "R-39: but when they are forgotten after a number")
 	var opts: Dictionary = _main._voice_opts()
 	_expect_eq([opts["sampling"]["top_k"], opts["sampling"]["min_p"],
 		opts["speed"], opts["vad"]["min_speech_ms"], opts["vad"]["max_utterance_s"]],
 		[200, 1.0, 2.0, 512, 60], "Qwen4, Kokoro and Silero get them")
-	_expect_eq(_main._tts._stt, {"device": "cpu", "punctuation": false},
-		"so does Nemotron, at once")
-	for id in ["qwen", "nemotron", "kokoro", "silero", "logs"]:
+	_expect_eq(opts["context"], {"length": 16384, "history": "turns",
+		"turns": 200, "pictures": 2}, "R-39: and what Qwen4 remembers")
+	_expect_eq(opts["echo"], {"on": false, "speaker": ""}, "R-34: no echo cancellation")
+	_expect_eq([opts["user_language"], opts["avatar_language"]], ["", ""],
+		"R-33: both languages are automatic")
+	var language: OptionButton = window.language_picker
+	_expect_eq([language.item_count, language.get_item_text(0)], [15, "Automatic"],
+		"what the avatar understands, without Hindi")
+	language.select(2)
+	language.item_selected.emit(2)
+	_expect_eq(_main._voice_opts()["user_language"], "zh", "the user's, also in the call")
+	language.select(0)
+	language.item_selected.emit(0)
+	_expect_eq(opts["wake"], true, "R-35: and whether to wait for its name")
+	_main._tts._on_text_frame('{"type": "voice_asleep", "asleep": true}')
+	_expect((_main.get_node("UI/Root/RightPanel/InputRow").find_children("*", "LineEdit", true, false)[0] as LineEdit).placeholder_text.contains("Say \"John\""),
+		"the text field says which: %s" % (_main.get_node("UI/Root/RightPanel/InputRow").find_children("*", "LineEdit", true, false)[0] as LineEdit).placeholder_text)
+	_main._tts._on_text_frame('{"type": "voice_asleep", "asleep": false}')
+	_expect_eq((_main.get_node("UI/Root/RightPanel/InputRow").find_children("*", "LineEdit", true, false)[0] as LineEdit).placeholder_text, "Type a message", "until then")
+	_expect([window.context_fits(8192, 16380), window.context_fits(32768, 16380),
+		window.context_fits(65536, 16380), window.context_fits(131072, 24564)]
+		== [true, true, false, true], "which context fits on which card")
+	_expect_eq(_main._tts._stt, {"device": "cpu"},
+		"so does Cohere, at once")
+	_test_tools(window)
+	for id in ["qwen", "memory", "cohere", "kokoro", "silero", "logs"]:
 		window.pages[id].get_node("Reset").pressed.emit()
-	for section in ["sampling", "stt", "tts", "vad", "logs"]:
+	for section in ["sampling", "context", "stt", "tts", "vad", "echo", "wake",
+			"logs"]:
 		_expect_eq(_main._settings_panel.settings[section], before[section],
 			"%s is back to the defaults" % section)
 	_expect_eq([window.controls["sampling/top_k"].value,
-		window.controls["stt/device"].selected,
-		window.controls["stt/punctuation"].button_pressed], [20.0, 0, true],
+		window.controls["stt/device"].selected], [20.0, 0],
 		"and the controls show them")
-	_expect_eq(_main._tts._stt["device"], "gpu", "Nemotron is told as well")
+	_expect(not turns.visible, "the number of turns is hidden again")
+	_expect_eq(_main._tts._stt["device"], "gpu", "Cohere is told as well")
+
+
+## R-36, R-37: web search is a switch, servers are added and removed; the
+## backend gets both at once.
+func _test_tools(window: Control) -> void:
+	var client: Node = _main._tts
+	_expect_eq(client._tools, {"search": true, "servers": []},
+		"web search was switched on")
+	window.controls["tools/search"].button_pressed = false
+	var list: Control = window.servers
+	_expect(list.add_button.disabled, "nothing to add yet")
+	_fill_server(list, " Home ", "http://home/mcp", "secret")
+	list.add_button.pressed.emit()
+	var home := {"name": "Home", "target": "http://home/mcp",
+		"token": "secret", "ask": true}
+	_expect_eq(client._tools, {"search": false, "servers": [home]},
+		"a server is sent")
+	_expect(list.name_edit.text == "" and list.token_edit.secret, "emptied")
+	for taken in ["Home", "Web search", " "]:
+		_fill_server(list, taken, "npx x", "")
+		_expect(list.add_button.disabled, "not called \"%s\"" % taken)
+	client._on_text_frame(JSON.stringify({"type": "tools", "servers": [{
+		"name": "Home", "state": "ready", "message": "",
+		"tools": ["light", "door"]}]}))
+	var row: Control = list.rows.get_child(0)
+	_expect((row.get_child(1) as Label).text == "2 tools"
+		and row.get_child(1).tooltip_text == "light, door", "its tools show")
+	row.get_node("Ask").button_pressed = false
+	_expect_eq(client._tools["servers"][0]["ask"], false, "trusted")
+	_main.flush_settings()
+	home["ask"] = false
+	_expect_eq(SettingsStore.load_settings(SCRATCH)["servers"], [home], "stored")
+	client._on_text_frame(JSON.stringify({"type": "tools", "servers": [{
+		"name": "Home", "state": "failed", "message": "no such host"}]}))
+	_expect(list.rows.get_child(0).get_child(1).tooltip_text.contains(
+		"no such host"), "or why it does not work")
+	list.rows.get_child(0).get_node("Remove").pressed.emit()
+	_expect_eq(client._tools["servers"], [], "removed")
+	client._on_text_frame(JSON.stringify({"type": "voice_tool", "turn": 1,
+		"tool": "web_search_exa", "server": "Web search", "asks": false,
+		"arguments": "{\"query\": \"news\"}"}))
+	client._on_text_frame(JSON.stringify({"type": "voice_tool", "turn": 1,
+		"tool": "light", "server": "Home", "asks": true, "arguments": "{}"}))
+	_expect_eq(_main._transcript.lines.slice(-2), [
+		"(searches the web for \"news\")", "(wants to use light of Home: {})"],
+		"the transcript shows every use")
+	SettingsStore.save_settings(SCRATCH, {"servers": [3, {"name": "x"},
+		{"name": "a", "target": "b", "ask": 1}, {"name": "a", "target": "c"}]})
+	_expect_eq(SettingsStore.load_settings(SCRATCH)["servers"], [{"name": "a",
+		"target": "b", "token": "", "ask": true}], "a broken list is repaired")
+
+
+func _fill_server(list: Control, id: String, target: String,
+		token: String) -> void:
+	list.name_edit.text = id
+	list.target_edit.text = target
+	list.token_edit.text = token
+	list.name_edit.text_changed.emit(id)
 
 
 ## The part of the system prompt that the user edits.
@@ -302,6 +421,26 @@ func _test_name() -> void:
 		and prompt.call().contains("You see the user only")
 		and not prompt.call().contains("name is") and letters.text == "You",
 		"no name: %s" % prompt.call())
+	_test_location(prompt)
+
+
+## R-40: in every system prompt once it is told, and never made up.
+func _test_location(prompt: Callable) -> void:
+	var edit: LineEdit = _main._settings_window.location_edit
+	_expect(edit.text == "" and not prompt.call().contains(" is in "),
+		"no location until the user enters one")
+	edit.text = "  Toa Payoh,  Singapore {user} "
+	edit.text_changed.emit(edit.text)
+	_expect(prompt.call().contains("the user is in Toa Payoh, Singapore {user}: they"),
+		"the avatar knows it: %s" % prompt.call())
+	_expect(not _main._settings_panel.apply_timer.is_stopped(),
+		"the running conversation gets it")
+	_main.flush_settings()
+	_expect_eq(SettingsStore.load_settings(SCRATCH)["location"],
+		"Toa Payoh, Singapore {user}", "and it is stored")
+	edit.text = " "
+	edit.text_changed.emit(edit.text)
+	_expect(not prompt.call().contains(" is in "), "it can be taken back")
 
 
 ## The system prompt (R-12): the default has no name in it, Update is gray while
@@ -378,6 +517,17 @@ func _test_vision_ui() -> void:
 	_expect_eq(_main._tts._vision["megapixels"], 1.2,
 		"a new one reaches the backend at once")
 	_expect_eq(_main._tts._vision["source"], "webcam", "and changes nothing else")
+	# R-28: the last camera is unplugged during the call
+	_main._tts._on_text_frame('{"type": "cameras", "list": []}')
+	_expect_eq([camera.disabled, bar.get_node("Camera/Label").text,
+		_main._tts._vision["source"]], [true, "No camera", "off"],
+		"without a camera it is off and cannot be switched on")
+	_main._tts._on_text_frame(
+		'{"type": "cameras", "list": [{"index": 0, "name": "Front"}]}')
+	_expect_eq([camera.disabled, bar.get_node("Camera/Label").text,
+		_main._tts._vision["source"]], [false, "Camera", "off"],
+		"plugged in again it can be, but stays off")
+	camera.pressed.emit()
 	_main.flush_settings()
 	_expect_eq(SettingsStore.load_settings(SCRATCH)["vision"]["megapixels"],
 		1.2, "and is stored")
@@ -440,19 +590,24 @@ func _test_mic_catalog() -> void:
 	mp.selected = 2  # "Mic Two"
 	# item_selected does not fire from code: call the handler
 	_main._audio.on_mic_selected(2)
-	_expect_eq(_main._audio.mic_choice, "Mic Two", "mic pick remembered for this run")
+	_expect_eq(_main._audio.mic_choice, "Mic Two", "mic picked")
 	_expect_eq(_main._tts._voice_opts["device"], "Mic Two",
 		"and the open microphone moves there at once")
-	_expect(not FileAccess.get_file_as_string(SCRATCH).contains("mic_device"),
-		"the microphone is never written to settings.json")
+	_main.flush_settings()
+	_expect_eq(SettingsStore.load_settings(SCRATCH)["devices"]["microphone"],
+		"Mic Two", "R-21: the microphone is stored")
 	_expect_eq(_main._voice_opts()["device"], "Mic Two",
-		"voice_start carries the this-run mic choice")
+		"voice_start carries the mic choice")
 	# a later catalog that no longer has it falls back to the default
 	_main._tts._on_text_frame(JSON.stringify({"type": "mics", "list": [
 		{"index": 0, "name": "Mic One", "default": true}]}))
 	_expect_eq(mp.selected, 0, "missing mic falls back to the default entry")
-	_expect_eq(_main._audio.mic_choice, "", "fallback clears this run's mic choice")
+	_expect_eq(_main._audio.mic_choice, "", "the default is in use")
 	_expect_eq(_main._tts._voice_opts["device"], "", "and the backend is told")
+	_main._tts._on_text_frame(JSON.stringify({"type": "mics", "list": [
+		{"index": 2, "name": "Mic Two", "default": false}]}))
+	_expect_eq([mp.selected, _main._tts._voice_opts["device"]], [1, "Mic Two"],
+		"connected again, it is used again")
 	# A Bluetooth driver-path name is shortened for display; the full name is
 	# kept as the selectable value so the backend can match the device.
 	_main._tts._on_text_frame(JSON.stringify({"type": "mics", "list": [
@@ -479,19 +634,22 @@ func _test_speaker_picker() -> void:
 	# item_selected does not fire from code: call the handler
 	_main._audio.on_speaker_selected(2)
 	_expect_eq(_main._audio.speaker_choice, "Headphones (B)",
-		"speaker pick remembered for this run")
-	_expect(not FileAccess.get_file_as_string(SCRATCH).contains("output_device"),
-		"the output device is never written to settings.json")
+		"speakers picked")
+	_main.flush_settings()
+	_expect_eq(SettingsStore.load_settings(SCRATCH)["devices"]["speakers"],
+		"Headphones (B)", "R-21: the speakers are stored")
 	# a later list without that device falls back visibly
 	_main._audio.populate_output_picker(PackedStringArray(["Default", "Speakers (A)"]))
 	_expect_eq(sp.selected, 0, "missing speaker falls back to the default entry")
-	# Periodic refresh (R-12): a device picked earlier in this run is
-	# reselected once Godot's list contains it again.
+	# Periodic refresh (R-12): the device picked is used again once Godot's
+	# list contains it again.
 	_main._audio.refresh_speaker_devices(PackedStringArray(["Default"]))
-	_expect_eq(sp.selected, 0, "refresh: this run's speaker absent -> default")
+	_expect_eq(sp.selected, 0, "refresh: the speakers are absent -> default")
 	_main._audio.refresh_speaker_devices(
 		PackedStringArray(["Default", "Headphones (B)"]))
-	_expect_eq(sp.selected, 1, "refresh reselects this run's speaker")
+	_expect_eq(sp.selected, 1, "refresh reselects the speakers")
+	_expect_eq(_main._tts._voice_opts["echo"]["speaker"], "Headphones (B)",
+		"and echo cancellation follows")
 	# an unchanged list does not rebuild the picker (no selection change)
 	_main._audio.refresh_speaker_devices(
 		PackedStringArray(["Default", "Headphones (B)"]))
@@ -504,6 +662,7 @@ func _finish_mutation_scene() -> void:
 func _test_headless_default_path() -> void:
 	# Headless runs that did not pick a scratch file must never read or
 	# write the user's real settings.json (tests switch avatars and voices).
+	CallOptions.camera_on = false   # switched on below
 	var m = load("res://scenes/chat.tscn").instantiate()
 	var sup = m.get_node_or_null("Supervisor")
 	if sup != null:
@@ -521,10 +680,7 @@ func _write_custom_settings() -> void:
 	f.store_string(JSON.stringify({
 		"avatar": "woman_v2",
 		"voices": {"man_v2": "bm_daniel", "woman_v2": "bf_emma"},
-		# left over from an older build: R-21 ignores these and re-saving the
-		# file drops them
-		"mic_device": "Mic Two",
-		"output_device": "Headphones (B)",
+		"devices": {"microphone": "Mic Two", "speakers": "Headphones (B)"},
 		"system_prompt": "terse please",
 		"user_name": "Mary Ann",
 		"sampling": {"temperature": 0.35, "top_p": 1.0, "max_tokens": 128},
@@ -540,6 +696,7 @@ func _start_restore_scene() -> void:
 	var devices := preload("res://scripts/ui/audio_devices.gd")
 	devices.mic_choice = ""
 	devices.speaker_choice = ""
+	devices.restored = false
 	_main = _scene_with(SCRATCH)
 	root.add_child(_main)
 
@@ -569,22 +726,24 @@ func _test_restore() -> void:
 	_expect_eq(_main._avatar_index, 1, "saved avatar restored")
 	_expect_eq(_main.get_node("Avatar").scene_file_path,
 		"res://assets/woman_v2.vrm", "saved avatar instantiated")
-	# R-21: audio devices are never restored. A mic named in a stale file is
-	# not selected: the run starts on the system default, the picker just
-	# offers the device for this run.
+	# R-21: the devices are restored; what is not connected is not used.
+	_expect_eq([_main._voice_opts()["device"], _main._audio.speaker_choice],
+		["Mic Two", ""], "the microphone at once, the speakers are not there")
 	_main._tts._on_text_frame(JSON.stringify({"type": "mics", "list": [
 		{"index": 0, "name": "Mic One", "default": true},
 		{"index": 2, "name": "Mic Two", "default": false}]}))
-	_expect_eq(_main._settings_window.mic_picker.selected, 0,
-		"a stored mic is NOT restored (system default wins)")
+	_expect_eq(_main._settings_window.mic_picker.selected, 2,
+		"the stored mic is selected")
 	_main._audio.populate_output_picker(PackedStringArray(
 		["Default", "Speakers (A)", "Headphones (B)"]))
-	_expect_eq(_main._settings_window.speaker_picker.selected, 0,
-		"a stored speaker is NOT restored (system default wins)")
+	_expect_eq(_main._settings_window.speaker_picker.selected, 2,
+		"so are the stored speakers")
+	_main._tts._on_text_frame(JSON.stringify({"type": "mics", "list": [
+		{"index": 0, "name": "Mic One", "default": true}]}))
 	# and voice_start gets all of it
 	var opts: Dictionary = _main._voice_opts()
 	_expect_eq(opts["voice"], "bf_emma", "opts voice")
-	_expect_eq(opts["device"], "", "opts device = system default")
+	_expect_eq(opts["device"], "", "not connected: the system default")
 	_expect_eq(_own(opts["system_prompt"]), "terse please", "opts prompt")
 	_expect(opts["system_prompt"].contains("Mary Ann"), "the name is restored")
 	_expect_eq(opts["sampling"]["max_tokens"], 128, "opts max_tokens")

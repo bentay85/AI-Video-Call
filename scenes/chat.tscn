@@ -188,10 +188,21 @@ offset_right = -12.0
 anchor_bottom = 1.0
 theme_override_constants/separation = 8
 
-[node name="Transcript" type="RichTextLabel" parent="UI/Root/RightPanel"]
+[node name="Conversation" type="Control" parent="UI/Root/RightPanel"]
 size_flags_vertical = 3
+
+[node name="Save" type="Button" parent="UI/Root/RightPanel/Conversation"]
+visible = false
+text = "Save transcript"
+tooltip_text = "Writes the whole conversation to a text file"
+
+[node name="Transcript" type="RichTextLabel" parent="UI/Root/RightPanel/Conversation"]
+focus_mode = 1
 bbcode_enabled = true
 scroll_following = true
+mouse_default_cursor_shape = 1
+selection_enabled = true
+context_menu_enabled = true
 theme_override_constants/line_separation = 4
 text = "[color=#9aa]Conversation[/color]"
 

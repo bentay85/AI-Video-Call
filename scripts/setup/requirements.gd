@@ -49,8 +49,6 @@ static func problem(item: Dictionary, root: String) -> String:
 			if file_size(path) != int(item["size"]):
 				return OUTDATED
 		"archive":
-			if item.has("on_path") and find_on_path(item["on_path"]) != "":
-				return ""
 			var dest := root + String(item["dest"]) + "/"
 			if not FileAccess.file_exists(dest + MARKER):
 				return MISSING
@@ -63,12 +61,16 @@ static func problem(item: Dictionary, root: String) -> String:
 		"python":
 			if not FileAccess.file_exists(root + String(item["path"])):
 				return MISSING
-			if _moved(root + String(item["lock"]).get_base_dir(),
+			if moved(root + String(item["lock"]).get_base_dir(),
 					root + String(item["packages"])):
 				return MOVED
 			if not _packages_match(root + String(item["lock"]),
 					root + String(item["packages"])):
 				return OUTDATED
+		"newest-llama", "newest-python":   # newest.gd
+			if not FileAccess.file_exists(
+					root + String(item["dest"]) + "/" + MARKER):
+				return MISSING
 		"system":
 			for dll in item["dlls"]:
 				if find_on_path(dll) == "":
@@ -131,7 +133,7 @@ static func is_manual(item: Dictionary) -> bool:
 
 ## Was the environment made for another folder than `project`? The backend.pth
 ## that `uv sync` writes holds the one it was made for.
-static func _moved(project: String, packages: String) -> bool:
+static func moved(project: String, packages: String) -> bool:
 	var was := FileAccess.get_file_as_string(packages + "/backend.pth")
 	return _plain(was) != _plain(project)
 
@@ -158,7 +160,7 @@ static func _packages_match(lock_path: String, dir: String) -> bool:
 		if locked.has(name) and not locked[name].has(installed[name]):
 			return false
 	var own := lock.get_slice("name = \"backend\"", 1) \
-		.get_slice("dependencies = [", 1).get_slice("]", 0)
+		.get_slice("dependencies = [", 1).get_slice("\n]", 0)
 	for m in RegEx.create_from_string("name = \"([^\"]+)\"").search_all(own):
 		if not installed.has(m.get_string(1)):
 			return false
@@ -170,7 +172,7 @@ static func target(item: Dictionary) -> String:
 	match String(item["kind"]):
 		"python":
 			return "backend/.venv"
-		"archive":
+		"archive", "newest-llama", "newest-python":
 			return String(item["dest"])
 	return String(item.get("path", ""))
 

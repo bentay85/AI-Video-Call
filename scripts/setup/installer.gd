@@ -17,6 +17,7 @@ signal finished                               # nothing left in the queue
 
 const Log := preload("res://scripts/log.gd")
 const Requirements := preload("res://scripts/setup/requirements.gd")
+const Newest := preload("res://scripts/setup/newest.gd")
 
 const POLL_S := 0.25
 const HASH_CHUNK := 8 * 1024 * 1024
@@ -118,6 +119,10 @@ func _install_one(item: Dictionary) -> String:
 			return await _install_archive(item)
 		"python":
 			return await _sync_python(item)
+		Newest.LLAMA:
+			return await _newest_llama()
+		Newest.PYTHON:
+			return await _newest_python()
 	return "has to be installed by hand"
 
 
@@ -258,19 +263,94 @@ func _install_archive(item: Dictionary) -> String:
 
 
 func _sync_python(item: Dictionary) -> String:
+	return await _uv(item["id"], ["sync", "--project", root + "backend"])
+
+
+func _uv(id: String, args: Array) -> String:
 	var uv := root + "bin/uv/uv.exe"
-	if not FileAccess.file_exists(uv):
-		uv = Requirements.find_on_path("uv.exe")
-	if uv == "":
+	if not FileAccess.file_exists(uv):   # one on PATH is another version
 		return "uv is missing"
-	var code: int = await _run(uv,
-		PackedStringArray(["sync", "--project", root + "backend"]),
-		func() -> void: progress.emit(item["id"],
+	var code: int = await _run(uv, PackedStringArray(args),
+		func() -> void: progress.emit(id,
 			"installing: " + _last_line("starting"), 0, 0, 0.0))
 	if _stop:
 		return STOPPED
-	return "" if code == 0 else "uv sync failed: %s" % _last_line(
-		"exit code %d" % code)
+	return "" if code == 0 else "uv %s failed: %s" % [args[0], _last_line(
+		"exit code %d" % code)]
+
+
+# ---------------------------------------------------------- newest versions
+
+## R-38, see newest.gd. The tested version is not touched.
+func _newest_llama() -> String:
+	var releases: Variant = await _get_json(Newest.LLAMA, Newest.LLAMA_RELEASES)
+	if _stop:
+		return STOPPED
+	if releases == null:
+		return "GitHub cannot be asked for the newest version: %s" \
+			% _last_line("no answer")
+	var archive := Newest.pick_llama(releases)
+	if archive.is_empty():
+		return "no new version for CUDA 12 was found"
+	Log.log("Setup: the newest llama.cpp is %s" % archive["build"])
+	if archive["build"] == Newest.build(Newest.LLAMA, root):
+		return ""
+	_item_total = Requirements.download_size(archive)
+	return await _install_archive(archive)
+
+
+## A copy of the backend's project with looser versions, in an environment of
+## its own. The backend's source is shared.
+func _newest_python() -> String:
+	var id := Newest.PYTHON
+	var dir: String = root + Newest.DIRS[id] + "/"
+	DirAccess.make_dir_recursive_absolute(dir)
+	DirAccess.remove_absolute(dir + Requirements.MARKER)
+	var stt: Variant = await _get_json(id, Newest.STT_RELEASE)
+	if _stop:
+		return STOPPED
+	for file in ["uv.lock", ".python-version"]:
+		if FileAccess.file_exists(root + "backend/" + file):
+			DirAccess.copy_absolute(root + "backend/" + file, dir + file)
+	var toml := FileAccess.get_file_as_string(root + "backend/pyproject.toml")
+	var error := ""
+	for release: Variant in [stt, null]:   # null: the tested transcribe.cpp
+		if not _write(dir + "pyproject.toml", Newest.relax(toml, release)):
+			return "cannot write to %s" % dir
+		error = await _uv(id, ["lock", "--upgrade", "--project", dir])
+		if error == "" or error == STOPPED:
+			break
+	if error == "":
+		error = await _uv(id, ["sync", "--no-dev", "--no-install-project",
+			"--project", dir])
+	if error != "":
+		return error
+	if not (_write(root + Newest.PACKAGES + "/backend.pth", root + "backend")
+			and _write(dir + Requirements.MARKER, "%s\n%s" % [
+				Time.get_datetime_string_from_system(false, true).left(16),
+				Newest.lock_id(root)])):
+		return "cannot write to %s" % dir
+	Log.log("Setup: newer packages: %s" % ", ".join(Newest.changes(root)))
+	return ""
+
+
+static func _write(path: String, text: String) -> bool:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	return f != null and f.store_string(text)
+
+
+## null when it cannot be had.
+func _get_json(id: String, url: String) -> Variant:
+	var path := root + "bin/downloads/%s.json" % id
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var code: int = await _run(Requirements.system_exe("curl.exe"),
+		PackedStringArray(["--fail", "--location", "--silent", "--show-error",
+			"--connect-timeout", "20", "--max-time", "60", "--output", path, url]),
+		func() -> void: progress.emit(id, "looking for new versions", 0, 0, 0.0))
+	var out: Variant = JSON.parse_string(
+		FileAccess.get_file_as_string(path)) if code == 0 else null
+	DirAccess.remove_absolute(path)
+	return out
 
 
 ## Only ever called on our own folders below bin/.

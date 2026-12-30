@@ -2,7 +2,7 @@ extends SceneTree
 # Headless test for the Avatar card on the Setup page (R-16): voice names, the
 # list from a simulated backend "voices" reply, the gender rule (the male
 # avatar offers male voices only, the female one female ones, each keeps its
-# own pick), English voices only, what is stored,
+# own pick), the languages, what is stored,
 # and that the Chat page uses
 # exactly that and offers no way to change it.
 # Run: Godot --headless --path . --script res://tests/godot/test_voice_picker.gd
@@ -10,6 +10,8 @@ extends SceneTree
 const VoicePicker := preload("res://scripts/ui/voice_picker.gd")
 const AvatarCatalog := preload("res://scripts/avatar_catalog.gd")
 const SettingsPanel := preload("res://scripts/ui/settings_panel.gd")
+
+const Languages := preload("res://scripts/ui/languages.gd")
 
 const SCRATCH := "user://test_voice_picker_scratch.json"
 const MANIFEST := "user://test_voice_picker_list.json"
@@ -43,6 +45,7 @@ func _process(_delta: float) -> bool:
 	_open_setup()
 	_test_male()
 	_test_female()
+	_test_language()
 	_test_before_the_backend_answers()
 	_test_the_call()
 	_clean()
@@ -77,7 +80,7 @@ func _pick(picker: OptionButton, index: int) -> void:
 func _test_male() -> void:
 	_expect_eq(_page._avatar.get_node("Lines").get_children().map(
 		func(n: Node) -> String: return n.name),
-		["Title", "NameRow", "GenderRow", "VoiceRow"], "the name comes first")
+		["Title", "NameRow", "GenderRow", "LanguageRow", "VoiceRow"], "the name comes first")
 	_expect_eq(_items(_gender), ["Male", "Female"], "gender choices")
 	_expect_eq(_gender.selected, 0, "male at first")
 	_expect_eq(_items(_voice), ["American - Adam"], "only his default yet")
@@ -85,7 +88,7 @@ func _test_male() -> void:
 	_list_voices()
 	# male voices only, by accent
 	_expect_eq(_items(_voice), ["American - Adam",
-		"British - Daniel"], "male English voices listed")
+		"British - Daniel", "Chinese - Odd"], "male voices listed, English first")
 	_expect_eq(_voice.selected, 0, "the default at first")
 	_pick(_voice, 1)
 	_expect_eq(_stored_voices(), ["bm_daniel", ""], "the pick is stored")
@@ -97,7 +100,7 @@ func _test_female() -> void:
 	_test_name()
 	_expect_eq(_stored("avatar"), "woman_v2", "the avatar is stored")
 	_expect_eq(_items(_voice), ["American - Heart",
-		"British - Emma"], "female English voices listed")
+		"British - Emma", "Japanese - Tomoka"], "female voices listed")
 	_expect_eq([_voice.selected, _stored_voices()], [0, ["bm_daniel", ""]],
 		"her default, and his pick is kept")
 	_expect_eq(_stored("system_prompt"), "You are John. Be brief.",
@@ -132,7 +135,18 @@ func _test_name() -> void:
 		["John", "John"], "an empty field stands for the default")
 	edit.focus_exited.emit()
 	_expect_eq(edit.text, "John", "which is shown on leaving it")
+	# her name, written before she was picked
+	_name(edit, "jane")
 	_pick(_gender, 1)
+	_expect_eq(edit.text, "Ada", "she is still called what she was last")
+	_pick(_gender, 0)
+	_expect_eq(edit.text, "John", "he is not called Jane")
+	_pick(_gender, 1)
+	_name(edit, "John")
+	_pick(_gender, 0)
+	_pick(_gender, 1)
+	_expect_eq(edit.text, "Jane", "nor is she called John")
+	_name(edit, "Ada")
 	settings.flush_pending()
 	_expect_eq(SettingsStore.load_settings(SCRATCH)["avatar_names"],
 		{"man_v2": "", "woman_v2": "Ada"}, "stored")
@@ -140,6 +154,26 @@ func _test_name() -> void:
 func _name(edit: LineEdit, text: String) -> void:
 	edit.text = text
 	edit.text_changed.emit(text)
+
+## R-33: a language decides which voices there are. Leaves Automatic and the
+## picks as they were.
+func _test_language() -> void:
+	var language: OptionButton = _page._avatar.get_node(
+		"Lines/LanguageRow/LanguagePicker")
+	_expect_eq([language.selected, language.item_count, language.get_item_text(0)],
+		[0, 9, "Automatic"], "Automatic at first")
+	_pick(language, 3)
+	_expect_eq([_stored("avatar_language"), _items(_voice)],
+		["ja", ["Japanese - Alpha", "Japanese - Tomoka"]]
+		if _items(_voice).size() == 2 else ["ja", ["Japanese - Tomoka"]],
+		"Japanese voices only")
+	_pick(language, 1)
+	_expect_eq([language.text, _items(_voice)],
+		["English", ["American - Heart", "British - Emma"]], "English voices only")
+	_pick(language, 0)
+	_expect_eq(_voice.item_count, 3, "all of hers again")
+	_pick(_voice, 1)
+	_expect_eq(_stored_voices(), ["bm_daniel", "bf_emma"], "back to Automatic")
 
 func _test_before_the_backend_answers() -> void:
 	_open_setup()
@@ -151,11 +185,10 @@ func _test_before_the_backend_answers() -> void:
 	_page._call._tts.voice_list_received.emit(PackedStringArray(["af_heart"]))
 	_expect_eq([_voice.selected, _stored_voices()], [0, ["bm_daniel", ""]],
 		"a voice that is gone goes back to the default, his is left alone")
-	# chosen in an older build, when these were still offered
-	_page._call._settings.pick_voice("jf_tomoka")
+	_page._call._settings.pick_voice("zm_odd")   # a hand-edited file
 	_open_setup()
 	_expect_eq([_items(_voice), _stored_voices()],
-		[["American - Heart"], ["bm_daniel", ""]], "a hidden voice goes back to the default")
+		[["American - Heart"], ["bm_daniel", ""]], "his voice is not for her")
 	_list_voices()
 	_pick(_voice, 1)
 	_page.free()
@@ -185,13 +218,36 @@ func _test_the_call() -> void:
 	chat.free()
 
 func _test_voice_for() -> void:
-	_expect_eq(AvatarCatalog.voice_for(0, ""), "am_adam", "his own voice")
-	_expect_eq(AvatarCatalog.voice_for(1, ""), "af_heart", "her own voice")
-	_expect_eq(AvatarCatalog.voice_for(1, "bf_emma"), "bf_emma", "a pick")
-	_expect_eq(AvatarCatalog.voice_for(0, "bf_emma"), "am_adam",
+	_expect_eq(AvatarCatalog.voice_for(0, "", "en"), "am_adam", "his own voice")
+	_expect_eq(AvatarCatalog.voice_for(1, "", "en"), "af_heart", "her own voice")
+	_expect_eq(AvatarCatalog.voice_for(1, "bf_emma", "en"), "bf_emma", "a pick")
+	_expect_eq(AvatarCatalog.voice_for(0, "bf_emma", "en"), "am_adam",
 		"a stored voice of the other gender is ignored")
-	_expect_eq(AvatarCatalog.voice_for(1, "jf_tomoka"), "af_heart",
+	_expect_eq(AvatarCatalog.voice_for(1, "jf_tomoka", "en"), "af_heart",
 		"and so is one that reads English wrongly")
+	_expect_eq([AvatarCatalog.voice_for(1, "jf_tomoka", "ja"),
+		AvatarCatalog.voice_for(1, "bf_emma", "ja"),
+		AvatarCatalog.voice_for(0, "", "zh"),
+		AvatarCatalog.voice_for(0, "", "fr")],
+		["jf_tomoka", "jf_alpha", "zm_yunxi", "ff_siwis"],
+		"R-33: a voice of the language")
+	_expect_eq([AvatarCatalog.voice_for(1, "jf_tomoka", ""),
+		AvatarCatalog.voice_for(1, "", ""), AvatarCatalog.voice_for(0, "", ""),
+		AvatarCatalog.voice_for(0, "ff_siwis", ""),
+		AvatarCatalog.voice_for(0, "xm_none", "")],
+		["jf_tomoka", "af_heart", "am_adam", "ff_siwis", "am_adam"],
+		"any voice when it is Automatic")
+	for code: String in Languages.spoken():
+		for i in 2:
+			var voice := AvatarCatalog.voice_for(i, "", code)
+			_expect(Languages.speaks(code, voice)
+				and AvatarCatalog.offers(i, voice, code),
+				"%s has a voice for each avatar: %s" % [code, voice])
+	var settings := SettingsPanel.new("")
+	settings.settings["avatar_language"] = "de"
+	settings.settings["user_language"] = "hi"
+	_expect_eq([settings.avatar_language(), settings.user_language()], ["", ""],
+		"a language without a voice, or not understood, is Automatic")
 
 func _items(picker: OptionButton) -> Array:
 	return range(picker.item_count).map(
@@ -208,6 +264,9 @@ func _clean() -> void:
 	for path in [SCRATCH, MANIFEST]:
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+func _expect(ok: bool, what: String) -> void:
+	_expect_eq(ok, true, what)
 
 func _expect_eq(got: Variant, want: Variant, what: String) -> void:
 	if str(got) != str(want):

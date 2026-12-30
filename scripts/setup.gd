@@ -18,6 +18,7 @@ extends Control
 const Log := preload("res://scripts/log.gd")
 const Requirements := preload("res://scripts/setup/requirements.gd")
 const Unpacker := preload("res://scripts/setup/unpacker.gd")
+const Newest := preload("res://scripts/setup/newest.gd")
 const Installer := preload("res://scripts/setup/installer.gd")
 const Supervisor := preload("res://scripts/process_supervisor.gd")
 const AppTheme := preload("res://scripts/ui/app_theme.gd")
@@ -37,6 +38,7 @@ const YELLOW := Color(0.95, 0.80, 0.15)
 const RED := Color(0.90, 0.25, 0.22)
 const DIM := AppTheme.DIM
 const START := "Start Video Call"
+const CHECK_S := 90.0   # for trying out a new version
 const TRY_AGAIN := "Try again"
 const SECTIONS := {"dependencies": "Dependencies", "models": "Models"}
 ## What each service loads, as the user knows it.
@@ -80,6 +82,9 @@ var _places := {}     # id -> [color, text, reason], once everything is loaded
 var _misplaced := {}  # id -> what to say about it in the footer
 var _qwen_needs := 0  # bytes, see qwen_needs()
 var _starting := false
+var _checking := 0    # > 0: a new version is being tried out (R-38)
+var _checks := 0
+var _fell_back := ""  # what did not work, so the tested one is used
 var _credits := Credits.new()
 var _settings_window: SettingsWindow
 var _legend := HBoxContainer.new()
@@ -118,7 +123,8 @@ func _ready() -> void:
 	_installer.root = root
 	_installer.progress.connect(_on_progress)
 	_installer.item_started.connect(func(id: String) -> void:
-		if id == PYTHON and services != null:
+		if services != null and (id == PYTHON
+				or id == Newest.PYTHON and _uses("python")):
 			services.stop("backend")   # Windows locks the files of what runs
 		check())
 	_installer.item_done.connect(_on_item_done)
@@ -128,6 +134,11 @@ func _ready() -> void:
 	_settings_window = SettingsWindow.new(_call.settings())
 	add_child(_settings_window)
 	_settings_window.closed.connect(_show_settings.bind(false))
+	_call.tools_received.connect(_settings_window.servers.show_states)
+	_call.models_checked.connect(_on_checked)
+	_settings_window.advanced.wanted.connect(_get_newest)
+	_settings_window.advanced.use_root(root)
+	_settings_window.visibility_changed.connect(_on_settings_shown)
 	_settings_btn.pressed.connect(func() -> void:
 		_show_settings(not _settings_window.visible))
 	_call.models_state_changed.connect(_on_models_state)
@@ -320,6 +331,16 @@ func _download(ids: Array) -> void:
 
 func _on_progress(id: String, phase: String, done: int, total: int,
 		rate: float) -> void:
+	if not _rows.has(id):
+		var state := "%s: %s" % [Newest.NAMES[id], phase]
+		if total > 0:
+			state += " %d%%" % int(100.0 * done / total) \
+				+ _speed_text(rate, total - done)
+			_total_bar.value = 100.0 * done / total
+		_total_bar.indeterminate = total == 0
+		_say(state, DIM)
+		_settings_window.advanced.set_busy(true, state)
+		return
 	var row: Row = _rows[id]
 	var bar := row.bar
 	bar.visible = true
@@ -352,6 +373,16 @@ static func _speed_text(rate: float, left: int) -> String:
 
 
 func _on_item_done(id: String, error: String) -> void:
+	if not _rows.has(id):
+		if error == "":
+			_fell_back = ""
+			_call.settings().set_value("advanced",
+				_settings_window.advanced.KEYS[id], true)
+		_settings_window.advanced.set_busy(false, "%s: %s" % [Newest.NAMES[id],
+			"%s is here" % Newest.build(id, root) if error == "" else error])
+		_settings_window.advanced.refresh()
+		check()
+		return
 	_batch_done[id] = _batch[id]
 	if error != "" and error != Installer.STOPPED:
 		_errors[id] = "Failed: " + error
@@ -365,6 +396,7 @@ func _on_finished() -> void:
 	_batch_done.clear()
 	_failed = false   # what was missing may be here now
 	check()
+	_use_engines()
 
 
 # --------------------------------------------------------------- step 2: models
@@ -391,6 +423,10 @@ func _start_backend() -> void:
 		_call.set_problem("Download the Python packages first")
 		return
 	_get_services()
+	if _installer.has(Newest.PYTHON) and _uses("python"):
+		return
+	if not _loaded:
+		_apply_engines()
 	if services.states.get("backend") == false:
 		return   # it does not work: only when the user tries again
 	services.start_llama = false
@@ -427,6 +463,7 @@ func _load() -> void:
 	_up.clear()
 	_forget_places()
 	_get_services()
+	_apply_engines()
 	if services.states.get("llama-server", false):
 		_up["llama-server"] = true   # up since the last try
 	services.start_llama = true
@@ -434,6 +471,152 @@ func _load() -> void:
 	_call.load_models()
 	check()
 	_show_loading()
+
+
+func _context_length() -> int:
+	return _call.settings().settings["context"]["length"]
+
+
+## Another context length (R-39), version or model (R-38) needs what it is about
+## loaded again: once the settings are closed, not at every choice in them.
+func _on_settings_shown() -> void:
+	if _settings_window.visible:
+		_settings_window.advanced.refresh()
+	else:
+		_use_engines()
+
+
+func _use_engines() -> void:
+	if services == null or _starting or _installer.busy \
+			or not (_loaded or _loading or _failed) \
+			or services.context_length == _context_length() \
+			and services.engines == _engines():
+		return
+	_loaded = false
+	_failed = false
+	_load()
+
+
+func _engines() -> Dictionary:
+	return Newest.choice(_call.settings().settings["advanced"], root)
+
+
+## Is something else than the tested one in use, or about to be?
+func _uses(what: String) -> bool:
+	return services != null and services.engines.get(what, "") != ""
+
+
+## Tell the services what to run; what runs with something else is stopped.
+func _apply_engines() -> void:
+	var use := _engines()
+	var had: Dictionary = services.engines
+	var differs := func(key: String) -> bool:
+		return use[key] != had.get(key, "")
+	if services.context_length != _context_length() or differs.call("llama") \
+			or differs.call("model") or differs.call("mmproj"):
+		Log.log("Setup: the language model gets %d tokens, llama.cpp \"%s\", "
+			% [_context_length(), use["llama"]] + "model \"%s\"" % use["model"])
+		services.stop("llama-server")
+	if differs.call("python"):
+		Log.log("Setup: Python packages \"%s\"" % use["python"])
+		services.stop("backend")
+	services.context_length = _context_length()
+	services.engines = use
+	_checking = 0
+	_qwen_needs = qwen_needs(_items)
+	for model in Newest.models(root) if use["model"] != "" else []:
+		if model["path"] == use["model"]:
+			_qwen_needs = int(model["mib"] * 0.85) << 20
+
+
+func _get_newest(id: String) -> void:
+	if _installer.busy:
+		return
+	Log.log("Setup: getting the newest %s" % Newest.NAMES[id])
+	if _asked and _uses(_settings_window.advanced.KEYS[id]):
+		_unload()   # its files are replaced
+	_settings_window.advanced.set_busy(true)
+	_installer.add([Newest.item(id)] as Array[Dictionary])
+	check()
+
+
+## A choice that has not passed the check yet?
+func _is_new() -> bool:
+	return services.engines.values().any(
+			func(v: String) -> bool: return v != "") \
+		and _call.settings().settings["advanced"]["works"] \
+			!= JSON.stringify(services.engines)
+
+
+## That it starts does not mean that it works: the backend has it speak,
+## listen, look and answer.
+func _start_check() -> void:
+	_checks += 1
+	_checking = _checks
+	Log.log("Setup: trying out %s" % services.engines)
+	_say("Trying out what is new...", YELLOW)
+	_total_bar.indeterminate = true
+	_call.check_models(Supervisor.LLAMA_PORT)
+	var mine := _checking
+	get_tree().create_timer(CHECK_S).timeout.connect(func() -> void:
+		if _checking == mine:
+			_on_checked("", "it does not answer"))
+
+
+func _on_checked(speech: String, llm: String) -> void:
+	if _checking == 0:
+		return
+	_checking = 0
+	Log.log("Setup: tried out: speech \"%s\", language model \"%s\"" % [speech,
+		llm])
+	if speech == "" and llm == "":
+		_call.settings().set_value("advanced", "works",
+			JSON.stringify(services.engines))
+	if speech != "":
+		_up["backend"] = false
+		_why["backend"] = speech
+	if llm != "":
+		_up["llama-server"] = false
+		_why["llama-server"] = llm
+	_end_loading()
+
+
+## Back to the tested version of what failed, if it was something newer; of
+## several, those that never worked. False: there is nothing to go back to.
+func _fall_back() -> bool:
+	var used := []
+	for service: String in {"llama-server": ["llama", "model"],
+			"backend": ["python"]}:
+		if _up.get(service) == false:
+			used += {"llama-server": ["llama", "model"],
+				"backend": ["python"]}[service].filter(_uses)
+	if used.is_empty():
+		return false
+	var settings := _call.settings() as SettingsPanel
+	var stored: String = settings.settings["advanced"]["works"]
+	var parsed: Variant = JSON.parse_string(stored) if stored != "" else null
+	var worked: Dictionary = parsed if parsed is Dictionary else {}
+	var fresh := used.filter(func(what: String) -> bool:
+		return services.engines[what] != worked.get(what, ""))
+	var names := PackedStringArray()
+	for what: String in fresh if not fresh.is_empty() else used:
+		names.append({"llama": "llama.cpp %s", "python": "Python packages of %s",
+			"model": "%s"}[what] % String(services.engines[what]).get_file())
+		settings.set_value("advanced", what, "" if what == "model" else false)
+	var why := PackedStringArray()
+	for service in _up:
+		if not _up[service]:
+			why.append(_why[service])
+	_fell_back = "%s did not work (%s), so the tested version is used" % [
+		" and ".join(names), "; ".join(why)]
+	push_warning("Setup: " + _fell_back)
+	_settings_window.advanced.note.text = _fell_back
+	if _up.get("backend") == false:
+		services.stop("backend")   # it may run, but wrongly
+	_loading = false
+	_loaded = false
+	_load()
+	return true
 
 
 ## An update replaces files that are in use: stop, and load again once it is
@@ -483,6 +666,19 @@ func _settle(service: String, ok: bool, why: String) -> void:
 	if _up.size() < SERVICE_NAMES.size():
 		_show_loading()
 		return
+	if not _up.values().has(false):
+		if _checking > 0:
+			return
+		if _loading and _is_new():
+			_start_check()
+			return
+	_checking = 0
+	_end_loading()
+
+
+func _end_loading() -> void:
+	if _loading and _up.values().has(false) and _fall_back():
+		return
 	_loading = false
 	_loaded = not _up.values().has(false)
 	_failed = not _loaded
@@ -502,7 +698,9 @@ func _settle(service: String, ok: bool, why: String) -> void:
 
 
 func _say_loaded() -> void:
-	if _misplaced.is_empty():
+	if _fell_back != "":
+		_say("Loaded%s. %s." % [_vram_text(), _fell_back], YELLOW)
+	elif _misplaced.is_empty():
 		_say("Everything is loaded%s. Start the call." % _vram_text(), GREEN)
 	else:
 		_say("Loaded%s, but %s. You can still start the call." % [
@@ -515,7 +713,7 @@ func _forget_places() -> void:
 
 
 ## The backend found out where the models run: after loading, and again when
-## Nemotron was moved in the settings (then without "llm_bytes").
+## Cohere was moved in the settings (then without "llm_bytes").
 func _on_places(found: Dictionary) -> void:
 	if not _loaded or _starting:
 		return
@@ -523,7 +721,7 @@ func _on_places(found: Dictionary) -> void:
 		_places[id] = [GREEN] + FIXED_PLACES[id]
 	_place_speech("kokoro", "Kokoro", "replies are spoken later",
 		found.get("kokoro", {}))
-	_place_speech("stt", "Nemotron", "answers to speech come later",
+	_place_speech("stt", "Cohere", "answers to speech come later",
 		found.get("stt", {}))
 	_place_speech("vad", "Silero", "the processor has a little more to do",
 		found.get("vad", {}))
@@ -544,7 +742,7 @@ func _place_speech(id: String, model: String, effect: String,
 			_places[id] = [GREEN, ON_GPU, ""]
 		"cpu" when found.get("fell_back", false):
 			_places[id] = [YELLOW, ON_CPU, "The graphics card could not be "
-				+ "used (is CUDA with cuDNN installed?), so %s. " % effect
+				+ "used, so %s. " % effect
 				+ Log.hint() + ". Restart the app to try again"]
 			_misplaced[id] = "%s runs on the processor, so %s" % [model, effect]
 		"cpu":

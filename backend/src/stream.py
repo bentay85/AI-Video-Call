@@ -69,14 +69,17 @@ def next_or_none(iterator):
 
 def stream_utterance(send_json: Callable[[dict], None],
                      send_bytes: Callable[[bytes], None],
-                     engine: Engine, utterance_id: str, text: str,
+                     engine: Engine, utterance_id: str, text: str | list,
                      voice: str, speed: float = 1.0, lang: Optional[str] = None,
                      cancelled: Optional[Callable[[], bool]] = None,
                      start_index: int = 0,
                      on_audio: Optional[Callable[[int, float], None]] = None,
+                     face=None,
                      ) -> tuple[int, float]:
     """Synthesize `text` and emit, per batch: segment header frame then the
     PCM16 binary frame, in order. Blocks; call from a worker thread.
+
+    `text` may be the parts of a sentence with their languages (R-33).
 
     Segment numbering continues from `start_index` so several texts can
     stream under one utterance id (voice turns synthesize fragment by
@@ -85,7 +88,9 @@ def stream_utterance(send_json: Callable[[dict], None],
     `cancelled` is checked before each fragment is emitted so an aborted
     voice turn stops streaming promptly. `on_audio(index, seconds)` fires
     right after each segment's PCM was handed to the transport (used by
-    the per-turn latency trace). `lang=None` lets the engine derive the
+    the per-turn latency trace). `face` (face.Face or None) hears every
+    segment after it was sent and streams the face movement by itself (R-7);
+    the caller ends the utterance with face.finish. `lang=None` lets the engine derive the
     phonemizer language from the voice id (B-12).
     Returns (segments, audio_seconds);
     segments is 0 when cancelled before anything was emitted.
@@ -108,6 +113,9 @@ def stream_utterance(send_json: Callable[[dict], None],
         send_bytes(segment.pcm16())
         if on_audio is not None:
             on_audio(index, segment.duration)
+        if face is not None:
+            face.feed(send_json, utterance_id, segment.audio,
+                      segment.sample_rate, index == 0, cancelled)
         index += 1
         emitted += 1
     return emitted, audio_seconds

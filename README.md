@@ -29,6 +29,15 @@
   drop in an image, and talk about it.
 - **Accurate lipsync.** The mouth follows the timing of every spoken sound.
 - **Private.** What you say, your camera and your screen never leave your PC.
+  Only if you switch on web search or add a tool server does what the avatar
+  looks up or asks there.
+- **Several languages in one call.** English, Spanish, French, Italian, Portuguese,
+  Chinese and Japanese: it answers in the one you speak, with the same voice. It
+  understands seven more and also speaks Hindi. Ask it to speak one of them and
+  it stays in that language until you ask for another, or say "reply in the
+  language I speak".
+- **Tools.** Let it search the web, or connect any
+  [MCP](https://modelcontextprotocol.io) server, such as your smart home.
 - **Yours to change.** Choose the avatar, its name and voice, and write your own
   system prompt.
 - **Easy setup.** One page downloads and checks the models and everything else
@@ -39,7 +48,7 @@
 ```mermaid
 flowchart LR
     mic["Microphone"] --> vad["Silero VAD"]
-    vad --> stt["Nemotron<br/>speech-to-text"]
+    vad --> stt["Cohere Transcribe 2<br/>speech-to-text"]
     stt --> llm["Qwen4-35B-A3B<br/>language model"]
     cam["Camera, screen<br/>or image"] --> llm
     llm --> tts["Kokoro<br/>text-to-speech"]
@@ -49,11 +58,12 @@ flowchart LR
 | Model | Job | Runs on |
 |---|---|---|
 | Silero VAD 6.3 | notices when you speak | GPU |
-| Nemotron Speech Streaming EN 0.6B | speech-to-text (English) | GPU |
+| Cohere Transcribe 2 | speech-to-text, 14 languages | GPU |
 | Qwen4-35B-A3B UD-IQ1_S | understands text and pictures, answers | GPU, its 11 GB engram in RAM |
 | Kokoro 82M, fp32 | text-to-speech | GPU |
+| callable-lipsync tiny | moves brows, eyes and head with the voice | processor |
 
-Together they peak at about 13.7 GB of graphics memory. The window and the avatar
+Together they peak at about 15 GB of graphics memory. The window and the avatar
 are made with Godot; a Python backend and llama.cpp run the models.
 
 ## Requirements
@@ -63,10 +73,10 @@ are made with Godot; a Python backend and llama.cpp run the models.
 | **System** | Windows, 64-bit |
 | **Graphics&nbsp;card** | NVIDIA with 16 GB of memory (tested on an RTX 4060 Ti) |
 | **RAM** | 32 GB or more (the language model needs about 23 GB of it) |
-| **Disk** | 30 GB free |
-| **Headphones** | Any. There is no echo cancellation: through speakers, the avatar hears itself and stops talking |
+| **Disk** | 35 GB free |
+| **Speakers or headphones** | Any. The avatar's own voice is taken out of the microphone |
 | **Microphone** | Any, also the one in a headset |
-| **Internet** | Only for the setup, about 25 GB of downloads |
+| **Internet** | For the setup, about 28 GB of downloads, and for web search if you switch it on |
 
 ## Setup
 
@@ -75,41 +85,18 @@ There are two ways to run the app:
 | | [Option A: the release](#option-a-download-the-release) | [Option B: from source](#option-b-run-from-source-with-godot) |
 |---|---|---|
 | **For** | using the app | changing it, or trying the newest code |
-| **You install** | NVIDIA driver, CUDA, cuDNN | the same, and Git and Godot |
+| **You install** | the NVIDIA driver | the same, and Git and Godot |
 
 Steps 1 and 3 are the same for both. You do not need to install Python.
 
-### 1. Install the NVIDIA driver, CUDA and cuDNN
+### 1. Install the NVIDIA driver
 
-1. **Driver**: version 621.24 or newer, from
-   [nvidia.com/drivers](https://www.nvidia.com/drivers).
-2. **CUDA Toolkit 13** (tested with 13.5), from
-   [developer.nvidia.com/cuda-downloads](https://developer.nvidia.com/cuda-downloads).
-3. **cuDNN 9 for CUDA 13** (tested with 9.28), from
-   [developer.nvidia.com/cudnn-downloads](https://developer.nvidia.com/cudnn-downloads).
-4. **Check the PATH.** Windows must find `cublasLt64_13.dll` (CUDA) and
-   `cudnn64_9.dll` (cuDNN). In a new PowerShell window:
-
-   ```powershell
-   where.exe cublasLt64_13.dll cudnn64_9.dll
-   ```
-
-   If one is missing, press Win+R, run `sysdm.cpl`, open **Advanced** >
-   **Environment Variables** and add its folder to **Path**. With the versions
-   above and the default locations these are:
-
-   ```
-   C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5\bin\x64
-   C:\Program Files\NVIDIA\CUDNN\v9.28\bin\13.5\x64
-   ```
-
-   Programs that are already open keep the old PATH: restart the app, or Godot,
-   after a change.
+Version 621.24 or newer, from [nvidia.com/drivers](https://www.nvidia.com/drivers).
 
 > [!NOTE]
-> CUDA and cuDNN are for Kokoro (the voice) and Silero (noticing speech). Without
-> them the app still works, but both run on the processor and replies start
-> later. Qwen4 and Nemotron bring their own CUDA files.
+> You do not need to install CUDA or cuDNN: the app downloads the parts of CUDA 12
+> that it uses into its own folder. If they are on your PC for other programs, they
+> can stay; the app does not use them.
 
 ### 2. Get the app
 
@@ -118,7 +105,7 @@ Steps 1 and 3 are the same for both. You do not need to install Python.
 1. Download **AI.Video.Call.zip** from the
    [latest release](https://github.com/bentay85/AI-Video-Call/releases/latest),
    not one of the "Source code" files.
-2. Extract it to where you want to keep it, with 30 GB free. Not in Program
+2. Extract it to where you want to keep it, with 35 GB free. Not in Program
    Files, which the app cannot write to.
 3. Start **AI Video Call.exe**. It is not signed, so Windows may warn about an
    unknown publisher: choose **More info** > **Run anyway**.
@@ -164,31 +151,38 @@ a light: red = not downloaded, yellow = downloaded but not the version this app
 was tested with, green = ready.
 
 1. Press **Download all**. It gets [uv](https://docs.astral.sh/uv/) (and with it
-   Python and the backend's packages), llama.cpp, the speech-to-text runtime and
+   Python and the backend's packages, CUDA 12 among them), llama.cpp and
    all the models. A download that was stopped goes on where it was.
 2. When everything is green the models load by themselves.
 3. Press **Start Video Call**.
 
 Everything goes into the app's own folder, except Python itself and the package
-cache, which uv keeps in your user folder. The driver and CUDA have a light, too,
-but their button only opens NVIDIA's website. Rest the mouse on an item to see
+cache, which uv keeps in your user folder. The driver has a light, too,
+but its button only opens NVIDIA's website. Rest the mouse on an item to see
 where it comes from and where it goes; its license is one click away. The list,
 with pinned versions and checksums, is [`requirements.json`](requirements.json).
 
 ## Using the app
 
 > [!TIP]
-> **Wear headphones.** There is no echo cancellation, so the avatar could hear
-> itself through your speakers.
+> If the avatar stops talking by itself with loud speakers, turn them down or wear
+> headphones.
 
 ### Before the call
 
-- **Audio and video**: your name, muted or not, with or without your camera, and
-  which camera, microphone and speakers to use. Your name and the camera are
-  remembered; the rest is for this run only.
-- **Avatar**: **Name** is what the avatar is called (John or Jane until you
-  change it), **Gender** picks the male or female avatar, and **Voice** lists
-  matching American and British voices. All stay for the whole call.
+- **User Settings**: your name, your location if you want the avatar to know it
+  (for the weather or the news, for example), muted or not, with or without your camera, and
+  which camera, microphone and speakers to use. Your name, location and the devices
+  are remembered; one that is not connected is replaced by the first camera or
+  Windows' default. Microphone and camera are on unless you switch them off here.
+  Without a camera, the Camera button is gray. **User language** is Automatic: the
+  avatar recognizes what you speak. Pick yours if it mishears short sentences; it
+  then understands no other.
+- **AI Avatar Settings**: **Name** is what the avatar is called (John or Jane until you
+  change it), **Gender** picks the male or female avatar, and **AI Avatar
+  language** is what it answers in: Automatic is the language you speak or ask for.
+  **Voice** lists all voices then, else those of the language. If you mostly speak
+  Chinese, for example, take a Chinese voice: it has no accent in it. All stay for the whole call.
 
 ### In the call
 
@@ -196,6 +190,9 @@ with pinned versions and checksums, is [`requirements.json`](requirements.json).
   interrupt it. **Mute** closes the microphone.
 - **Transcript** shows the conversation in writing and a text box, which works
   with the microphone open or not. Drag the panel's left edge to change its width.
+  Select text to copy it, or press **Save transcript** for a text file of the
+  whole call. After a web search, cards show the pages it found; click one to
+  open it in your browser.
 - **Camera** and **Share screen** let the avatar see you or the whole monitor the
   app is on. To share one window only, choose it first under **Settings** >
   **General** > **Share**; it must not be minimised. With both on, the avatar
@@ -210,7 +207,19 @@ with pinned versions and checksums, is [`requirements.json`](requirements.json).
 
 **Settings** has a page for each model, one to switch on logs and, in a call, one
 for your name, microphone, speakers and what to share. Every setting is explained
-in its tooltip and saved to `settings.json`.
+in its tooltip and saved to `settings.json`. Some that change more:
+
+- **Memory**: how much of the conversation and how many pictures the avatar
+  remembers.
+- **Silero** > **Wait for its name**: the avatar answers only after you said its
+  name, until you say goodbye ("Bye, Jane").
+- **Tools**: **Web search**, off by default. The search words then go to
+  [Exa](https://exa.ai). Below it you add MCP servers, by their address or the
+  command that starts them; only add what you trust. The avatar asks before it
+  changes something, and the transcript shows every use.
+- **Advanced** (on the Setup page): newer versions of llama.cpp and the Python
+  packages, or another language model from the `models` folder. What does not work
+  is replaced by the tested version again.
 
 The **system prompt** (under Qwen4) says who the avatar is; its name is added by
 itself. Edit it and press **Update**; the next turn uses it.
@@ -251,11 +260,13 @@ it](DEVLOG.md#development). How AI agents work on the project is in
 - [godot-vrm](https://github.com/V-Sekai/godot-vrm) and
   [Godot MToon shader](https://github.com/V-Sekai/Godot-MToon-Shader).
 - TTS: [Kokoro-82M](https://github.com/thewh1teagle/kokoro-onnx) (ONNX).
+- Face movement: [callable-lipsync](https://pypi.org/project/callable-lipsync/)
+  by Callable (Apache-2.0).
 - LLM: Qwen4-35B-A3B, UD-IQ1_S GGUF from
   [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF).
-- Speech-to-text: [Nemotron Speech Streaming EN 0.6B](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)
-  (NVIDIA Open Model License), run by
-  [NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) (Apache-2.0).
+- Speech-to-text: [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
+  (Apache-2.0), [GGUF by handy-computer](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf),
+  run by [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT).
 - LLM server: [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT).
 - VAD: [Silero VAD](https://github.com/snakers4/silero-vad) 6.3 ONNX model (MIT).
 

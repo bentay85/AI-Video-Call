@@ -88,6 +88,8 @@ func _enter_tree() -> void:
 	# the only rig instantiated. Tests may bring settings of their own.
 	if _settings_panel == null:
 		_settings_panel = SettingsPanel.new(_settings_path)
+	if _supervisor.get_parent() == self:   # not started by the Setup page
+		_supervisor.context_length = _settings_panel.settings["context"]["length"]
 	_avatar_index = AvatarCatalog.index_for(
 		String(_settings_panel.settings["avatar"]))
 	AvatarCatalog.instantiate(self, _avatar_index)
@@ -99,7 +101,9 @@ func _ready() -> void:
 		# Last children leave first: the services must stop before this page
 		# closes the log.
 		_supervisor.get_parent().move_child.call_deferred(_supervisor, -1)
-	_transcript = Transcript.new($UI/Root/RightPanel/Transcript)
+	_transcript = Transcript.new(
+		$UI/Root/RightPanel/Conversation/Transcript,
+		$UI/Root/RightPanel/Conversation/Save)
 	_notice = Notice.new($UI/Root/Notice)
 	_transcript.noticed.connect(func(text: String) -> void:
 		if not is_open(TRANSCRIPT):
@@ -112,7 +116,7 @@ func _ready() -> void:
 	_input.text_changed.connect(func(_text: String) -> void:
 		_tts.prepare_turn())
 	_tts.voice = AvatarCatalog.voice_for(_avatar_index,
-		_settings_panel.picked_voice())
+		_settings_panel.picked_voice(), _settings_panel.avatar_language())
 	Log.log("UI: avatar %s, voice %s" % [
 		AvatarCatalog.AVATARS[_avatar_index]["id"], _tts.voice])
 	_setup_conversation()
@@ -122,15 +126,23 @@ func _ready() -> void:
 	_tts.set_stt(_settings_panel.settings["stt"])
 	_settings_panel.stt_changed.connect(
 		func() -> void: _tts.set_stt(_settings_panel.settings["stt"]))
+	_tts.set_tools(_settings_panel.tools_opts())
+	_settings_panel.tools_changed.connect(
+		func() -> void: _tts.set_tools(_settings_panel.tools_opts()))
+	_tts.tools_received.connect(_settings_window.servers.show_states)
+	_tts.voice_tool.connect(_transcript.on_tool)
+	_tts.voice_sources.connect(_transcript.on_sources)
 	_settings_panel.vision_changed.connect(_on_vision_changed)
 	_settings_panel.conversation_changed.connect(
 		func() -> void: _tts.update_options(_voice_opts()))
 	_audio = AudioDevices.new(_settings_window.mic_picker,
-		_settings_window.speaker_picker, _settings_window.audio_warning)
+		_settings_window.speaker_picker, _settings_window.audio_warning,
+		_settings_panel)
 	_audio.setup()
-	_audio.mic_changed.connect(
-		func() -> void: _tts.update_options(_voice_opts()))
+	for changed: Signal in [_audio.mic_changed, _audio.speaker_changed]:
+		changed.connect(func() -> void: _tts.update_options(_voice_opts()))
 	_tts.mic_list_received.connect(_on_mic_list)
+	_tts.camera_list_received.connect(_on_camera_list)
 	_windows = WindowPicker.new(_settings_window.share_picker, _settings_panel,
 		_tts)
 	_windows.setup()
@@ -165,7 +177,7 @@ func _ready() -> void:
 		func(_id: String, msg: String) -> void:
 			_transcript.append("", "(!) " + msg))
 	_audio.start_playback($VoicePlayer.stream as AudioStreamGenerator)
-	_settings_panel.set_shown(SettingsPanel.CAMERA, CallOptions.camera_on)
+	_settings_panel.set_shown(SettingsPanel.CAMERA, CallOptions.shows_camera())
 	if mic_at_start:
 		_join()
 	else:
@@ -183,7 +195,10 @@ func _join() -> void:
 
 func _process(delta: float) -> void:
 	_audio.poll(delta)
+	_notice.set_status("The microphone is starting, wait a moment to talk"
+		if _tts.is_mic_starting() and not _mic.failed() else "")
 	_notice.poll(delta)
+	_transcript.poll(delta)
 	_maybe_do_reframe()
 
 
@@ -205,6 +220,7 @@ func _setup_conversation() -> void:
 	_mic = MicButton.new(_bar.get_node("Mic"), _tts)
 	_mic.setup()
 	_mic_btn.pressed.connect(_on_mic_pressed)
+	_tts.voice_asleep.connect(_on_asleep)
 	_tts.voice_user_pending.connect(_on_voice_user_pending)
 	_tts.voice_user_said.connect(_transcript.on_user_said)
 	_tts.voice_reply_part.connect(_transcript.on_reply_part)
@@ -269,6 +285,14 @@ func _on_mic_list(mics: Array) -> void:
 		_open_mic()
 
 
+## The last camera was unplugged, or one is there again (R-28).
+func _on_camera_list(cameras: Array) -> void:
+	CallOptions.has_camera = not cameras.is_empty()
+	if not CallOptions.has_camera:
+		_settings_panel.set_shown(SettingsPanel.CAMERA, false)
+	_refresh_bar()
+
+
 ## Shown at the audio settings and over the avatar; "" = over.
 func _set_warning(message: String) -> void:
 	_audio.set_mic_warning(message)
@@ -278,6 +302,7 @@ func _set_warning(message: String) -> void:
 ## There is no status display (R-20): what stops working is said once, in the
 ## conversation.
 func _on_link_lost() -> void:
+	_on_asleep(false)   # the next session says so again
 	_transcript.close_pending()
 	_transcript.append("", "(!) the connection to the speech service was "
 		+ "lost, reconnecting")
@@ -306,16 +331,29 @@ func _on_service_ready(service: String, ok: bool) -> void:
 func _voice_opts() -> Dictionary:
 	return {
 		"voice": _tts.voice,
+		"user_language": _settings_panel.user_language(),
+		"avatar_language": _settings_panel.avatar_language(),
 		"llm_url": "http://127.0.0.1:%d" % _supervisor.LLAMA_PORT,
 		"device": _audio.mic_choice,
 		"system_prompt": _settings_panel.full_prompt(),
 		"avatar_name": _settings_panel.avatar_name(),
 		"sampling": (_settings_panel.settings["sampling"] as Dictionary)
 			.duplicate(true),
+		"context": (_settings_panel.settings["context"] as Dictionary)
+			.duplicate(true),
 		"speed": _settings_panel.settings["tts"]["speed"],
 		"vad": (_settings_panel.settings["vad"] as Dictionary).duplicate(true),
+		"wake": _settings_panel.settings["wake"]["enabled"],
+		"echo": {"on": _settings_panel.settings["echo"]["enabled"],
+			"speaker": _audio.speaker_choice},
 		"vision": _settings_panel.vision_opts(),
 	}
+
+
+## R-35: it answers nothing before its name is said, so say which one.
+func _on_asleep(asleep: bool) -> void:
+	_input.placeholder_text = ("Say \"%s\" to talk, or type a message"
+		% _settings_panel.avatar_name()) if asleep else "Type a message"
 
 
 func _on_voice_user_pending() -> void:
@@ -388,7 +426,8 @@ func _on_end() -> void:
 	_ending = true
 	_bar.get_node("End/Button").disabled = true
 	CallOptions.muted = not _tts.wants_mic()
-	CallOptions.camera_on = _settings_panel.shows(SettingsPanel.CAMERA)
+	if CallOptions.has_camera:
+		CallOptions.camera_on = _settings_panel.shows(SettingsPanel.CAMERA)
 	_settings_panel.flush()   # Setup reads the name from the file
 	_tts.stop_and_clear()
 	_tts.cancel_turn()
@@ -481,15 +520,11 @@ func _on_transcript_dragged(x: float) -> void:
 
 func _refresh_bar() -> void:
 	var sharing := _settings_panel.shows(SettingsPanel.SCREEN)
-	if _settings_panel.shows(SettingsPanel.CAMERA):
-		CallBar.look(_bar.get_node("Camera"), "Stop camera",
-			preload("res://assets/icons/camera.svg"), CallBar.ON,
-			"Your camera is on. The avatar is shown pictures while you "
-			+ "speak, and with a message you type. Click to turn it off")
-	else:
-		CallBar.look(_bar.get_node("Camera"), "Camera",
-			preload("res://assets/icons/camera_off.svg"), CallBar.OFF,
-			"Your camera is off. Click to let the avatar see you")
+	var camera := _settings_panel.shows(SettingsPanel.CAMERA)
+	CallBar.look_camera(_bar.get_node("Camera"), camera,
+		"Your camera is on. The avatar is shown pictures while you "
+		+ "speak, and with a message you type. Click to turn it off" if camera
+		else "Your camera is off. Click to let the avatar see you")
 	var share := preload("res://assets/icons/share.svg")
 	var window := String(SettingsPanel.shared_window.get("name", ""))
 	if sharing:
@@ -514,7 +549,7 @@ func _refresh_bar() -> void:
 	CallBar.look(_bar.get_node("Settings"), "Settings",
 		preload("res://assets/icons/settings.svg"),
 		CallBar.ON if is_open(SETTINGS) else CallBar.NORMAL,
-		"Your name, microphone and speakers, what to share, and the settings "
+		"Your name, location, language, microphone and speakers, what to share, and the settings "
 		+ "of each model")
 
 

@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .tools import ToolBox
+
 log = logging.getLogger("backend.models")
 
 WAITING, LOADING, READY, FAILED = "waiting", "loading", "ready", "failed"
@@ -22,21 +24,24 @@ def read_voice_names(path: Path) -> list[str]:
 
 
 class Models:
-    """`load` returns (engine, stt, vad); without it they are here already.
+    """`load` returns (engine, stt, vad, face); without it they are here already.
     `voices_path` is where the voice names are before that."""
 
     def __init__(self, engine: Any = None, stt: Any = None,
                  load: Optional[Callable[[], tuple]] = None,
-                 voices_path: Optional[Path] = None, vad: Any = None) -> None:
+                 voices_path: Optional[Path] = None, vad: Any = None,
+                 face: Any = None) -> None:
         self.engine = engine
         self.stt = stt      # None: speech-to-text is unavailable
         self.vad = vad      # an OnnxVad, None: it did not load
+        self.face = face    # a face.Face, None: the face stays idle (R-7)
         self.state = READY if load is None else WAITING
         self._load = load
         self._voices_path = voices_path
         self._lock = threading.Lock()
         # How speech-to-text runs (R-32), arguments of SpeechToText
-        self.stt_opts = {"device": "gpu", "punctuation": True}
+        self.stt_opts = {"device": "gpu"}
+        self.tools = ToolBox()   # not a model, but shared like one (R-36)
 
     def voices(self) -> list[str]:
         """What can be picked (R-16), also before the models are loaded; none
@@ -55,8 +60,7 @@ class Models:
         """Change how speech-to-text runs. Before the models are loaded that
         is only noted for then; else it blocks until it is done."""
         self.stt_opts = {
-            "device": "cpu" if opts.get("device") == "cpu" else "gpu",
-            "punctuation": bool(opts.get("punctuation", True))}
+            "device": "cpu" if opts.get("device") == "cpu" else "gpu"}
         log.info("speech-to-text settings: %s", self.stt_opts)
         if self.state not in (LOADING, READY):
             return
@@ -83,7 +87,7 @@ class Models:
             self.state = LOADING
             t0 = time.perf_counter()
             try:
-                self.engine, self.stt, self.vad = self._load()
+                self.engine, self.stt, self.vad, self.face = self._load()
             except BaseException:
                 self.state = FAILED
                 raise

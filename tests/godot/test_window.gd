@@ -8,6 +8,7 @@ extends SceneTree
 # Run: Godot --path . --script res://tests/godot/test_window.gd
 
 const AppWindow := preload("res://scripts/ui/app_window.gd")
+const CallOptions := preload("res://scripts/ui/call_options.gd")
 const Log := preload("res://scripts/log.gd")
 
 var _main: Node
@@ -27,6 +28,7 @@ func _run() -> void:
 	Log._started = true   # R-9: whatever this PC's settings.json says
 	Log.open("godot")
 	OS.set_environment("TALKAVATAR_NO_SPAWN", "1")   # Setup starts the backend
+	CallOptions.camera_on = false   # not the camera of whoever runs this
 	await _check_setup_page()
 	_main = load("res://scenes/chat.tscn").instantiate()
 	_main._settings_path = ""

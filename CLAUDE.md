@@ -39,22 +39,27 @@ behavior only). It also holds the design decisions and the development guide.
   explicit permission.
 
 ## Version control (IMPORTANT)
-- **Wait for the user's instruction to test and to commit.** Finish the unit,
-  check only that the code is syntactically valid, say what is untested and
-  uncommitted, and stop there. Do not run tests, not even single ones, and do
-  not commit until the user says so. "Commit" alone does not ask for a test
-  run, nor "test" for a commit; if the tests have not run since the last
-  change, say so when committing.
+- **Test your own unit without asking; wait for the user's instruction to
+  commit.** After a feature or bug fix, run the tests that cover it, within the
+  limits under **Test machine**, and fix what fails. Then say what was tested,
+  what was not and what is uncommitted, and stop there.
+- **The full suite is reserved for just before a commit.** The user's "commit"
+  includes it: run it once for everything that is waiting, and commit only if
+  it passes. If it fails or tests were skipped, tell the user before committing.
+  It is not needed if only documentation changed, or nothing has since it last
+  passed. Do not
+  run it at any other time unless the user asks; "test" alone does not ask for
+  a commit.
 - **One unit of work = one commit.** A unit is a complete implementation or bug
   fix **together with its tests and its `DEVLOG.md` update**, its items
   still `[ ]`. If its tests have passed, check them off right after, in a
   small commit of their own; the user's "commit" covers both. Several
   units may wait uncommitted; commit them separately where they can be told
   apart.
-- "Test" means the full automated suite, GPU tests included (see **Test
+- When the user says "test", that means the full automated suite, GPU tests included (see **Test
   machine**), once for everything that is waiting, unless the user names a
-  part. "Finished" means: the code is syntactically valid and its tests are
-  written. No linter or type checker is set up in this repo. Nothing is left
+  part. "Finished" means: its tests are written and
+  the ones that cover it pass. No linter or type checker is set up in this repo. Nothing is left
   half-done. A failure you did not cause is still reported to the user, with
   the output, rather than ignored. What the suite cannot cover (see below) is
   left to the user; if they later report a problem, fix it in a new commit.
@@ -76,7 +81,7 @@ behavior only). It also holds the design decisions and the development guide.
   (writing tests first or alongside is also fine, and a bug fix should get a
   regression test). A feature is not complete until its tests exist. Tests belong to the same unit
   of work and the same commit as the feature.
-- When the user asks for tests, you run them yourself, GPU and
+- You run the tests yourself, GPU and
   model-inference tests included. The user only does the interactive checks (see **Test machine**).
   The user does **not** paste back output or errors, so the code must log
   enough for you to work out what went wrong on your own.
@@ -107,7 +112,14 @@ behavior only). It also holds the design decisions and the development guide.
 ## Test machine
 Your commands run on the user's own PC; only the model behind you is remote,
 so it takes none of the PC's resources. Run tests on its **GPU** (RTX 4060 Ti,
-16 GB VRAM) with the real models, with no RAM cap beyond common sense.
+16 GB VRAM) with the real models.
+
+- **Testing your own unit: at most 12 GB of VRAM and 20 GB of system RAM** for
+  everything the tests load together. Use `-Only <name>` or single pytest
+  tests. Check what is free first (`nvidia-smi`): the user's app or another
+  session may be using the card. Leave out a test that would not fit, such as
+  the whole app with both services, and say that it waits for the full suite.
+- The full suite has no cap beyond common sense.
 
 - Full suite: `powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1`
   (pytest incl. real-model tests, every headless Godot test, the live tests, up
@@ -115,7 +127,7 @@ so it takes none of the PC's resources. Run tests on its **GPU** (RTX 4060 Ti,
   desktop for a few seconds). Use this script, not one of your own. Groups run
   at the same time; run it in the background. Its last line says whether it was
   the full suite. Per-test output lands in `logs/test/`. `-Only <name>` runs a
-  subset, for example to repeat a failed test after its fix; `-NoLive` and
+  subset: the tests of your unit, or a failed test after its fix; `-NoLive` and
   `-NoWindow` skip those tests; `-List` shows what would run.
 - The live tests need ports 8765/8080 free. If the user's app is running they
   are skipped; say so in your summary instead of killing the user's processes.
@@ -138,3 +150,7 @@ conversation feels. When a unit is finished, tell the user exactly what to try.
   package manager: addons are vendored in `addons/`.
 - Keep `backend/pyproject.toml` and `backend/uv.lock` up to date and commit them with
   the change that needed them.
+- **Where models live:** models that come inside a PyPI package stay in the
+  venv, where the package installs them. Models that are downloaded
+  separately go in `models/`, never in a cache elsewhere (such as the Hugging
+  Face cache).

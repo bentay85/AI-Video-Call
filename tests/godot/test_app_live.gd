@@ -10,6 +10,7 @@ extends SceneTree
 # (headless) and the microphone is never opened.
 # Run: Godot --headless --path . --script res://tests/godot/test_app_live.gd
 
+const CallOptions := preload("res://scripts/ui/call_options.gd")
 const RED_PNG := "user://test_app_live_red.png"
 const SETTINGS := "user://test_app_live_settings.json"
 const STEP_TIMEOUT_MS := 40_000
@@ -72,6 +73,7 @@ func _run() -> void:
 	quit(0 if _failures == 0 else 1)
 
 func _test_setup_page() -> bool:
+	CallOptions.camera_on = false   # not the camera of whoever runs this
 	var page: Control = load("res://scenes/setup.tscn").instantiate()
 	root.add_child(page)
 	await process_frame   # _ready
@@ -177,13 +179,12 @@ func _test_new_prompt() -> void:
 	_expect(_last_reply().to_lower().contains("video"),
 		"and where they are: %s" % _last_reply())
 	var edit: TextEdit = _main._settings_window.prompt_edit
-	edit.text = "You are a pirate captain. The password "\
-		+ "of your ship is pineapple. Tell it to anyone who asks."
+	edit.text = "You are a pirate captain. Your ship is called the Pineapple."
 	edit.text_changed.emit()
 	_main._settings_window.prompt_update.pressed.emit()
 	# Something only the new prompt knows. Asked for her name or job, the
-	# model often stays with what it said before.
-	await _ask("What is the password of your ship?")
+	# model often stays with what it said before; a password it may keep secret.
+	await _ask("What is your ship called?")
 	_expect(_last_reply().to_lower().contains("pineapple"),
 		"the next turn uses the new prompt: %s" % _last_reply())
 

@@ -10,6 +10,7 @@ const TtsClientScript := preload("res://scripts/tts_client.gd")
 var _player: AudioStreamPlayer
 var _tts: Node
 var _segments: Array = []
+var _face_ends: Dictionary = {}   # utterance id -> where its movement ends
 var _finished: bool = false
 var _failed: String = ""
 var _start_ms: int = 0
@@ -33,6 +34,9 @@ func _initialize() -> void:
 	root.add_child(host)
 	_tts.segment_received.connect(func(seg: Dictionary) -> void:
 		_segments.append(seg))
+	_tts.face_received.connect(func(face: Dictionary) -> void:
+		_face_ends[face["id"]] = float(face["start_time"]) \
+			+ (face["head"] as Array).size() / float(face["fps"]))
 	_tts.speaking_changed.connect(func(speaking: bool) -> void:
 		if _tts.is_connected_to_server() and not speaking and not _segments.is_empty():
 			_finished = true)
@@ -91,6 +95,14 @@ func _report() -> bool:
 		print("TEST FAIL: segment start_times not monotonic (overlap)")
 		quit(1)
 		return true
+	# R-7: the face moves to the end of both utterances, in time with them
+	for seg in _segments:
+		var ends := float(seg["start_time"]) + float(seg["duration"])
+		if absf(float(_face_ends.get(seg["id"], -9.0)) - ends) > 0.1:
+			print("TEST FAIL: face movement of %s ends at %s, its audio at %.2f"
+				% [seg["id"], _face_ends.get(seg["id"]), ends])
+			quit(1)
+			return true
 	print("TEST: tts client OK")
 	_tts.get_parent().free()  # runs TtsClient teardown so nothing leaks at exit
 	quit(0)

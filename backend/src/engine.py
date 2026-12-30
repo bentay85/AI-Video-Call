@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -23,6 +24,10 @@ import onnxruntime as rt
 from kokoro_onnx import Kokoro
 from kokoro_onnx.config import SAMPLE_RATE
 from kokoro_onnx.sliding import Timing
+
+from . import g2p
+from .languages import SOUNDS
+from .cuda import use_packages
 
 log = logging.getLogger("backend.engine")
 
@@ -53,6 +58,19 @@ def lang_for_voice(voice: str) -> str:
     return VOICE_LANGS.get(str(voice)[:1], "en-us")
 
 
+def lang_in(code: str, voice: str) -> str:
+    """How a voice reads the language `code` (R-33): an English one with its
+    own accent."""
+    own = lang_for_voice(voice)
+    return own if code == "en" and own.startswith("en") else SOUNDS[code]
+
+
+# Where espeak changes the language by itself it says so in the sounds
+_ESPEAK_FLAG = re.compile(
+    r"\((?:en|cmn|" + "|".join(map(re.escape, SOUNDS.values())) + r")\)")
+_LOOSE_MARK = re.compile(r"\s+([,.;:!?…])")
+
+
 @dataclass(frozen=True)
 class Segment:
     audio: np.ndarray  # float32 mono at SAMPLE_RATE
@@ -69,6 +87,23 @@ class Segment:
         return (clipped * 32767.0).astype("<i2").tobytes()
 
 
+# Kokoro's sound comes this much before the durations it reports. Its own
+# package moves the timings forward too (by 3 frames of 25 ms, "is -3 an
+# appropriate offset?"); kokoro-onnx does not. Measured against the audio: 42
+# to 70 ms over two voices at speeds 0.8 to 1.25, about 55 ms at speed 1.
+TIMING_LATE_S = 0.055
+
+
+def edges_on_sound(edges: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Phoneme edges (samples) moved to where the sound is heard (R-6).
+
+    Edges at the very end stay: the trimmed silence cut them off there, so
+    how far they reached beyond it is unknown.
+    """
+    late = round(TIMING_LATE_S * sample_rate)
+    return np.where(edges >= edges[-1], edges, np.maximum(edges - late, 0))
+
+
 def open_session(path: Path, model: str, effect: str,
                  options: rt.SessionOptions | None = None,
                  ) -> tuple[rt.InferenceSession, str, bool]:
@@ -76,7 +111,7 @@ def open_session(path: Path, model: str, effect: str,
     -> (session, "gpu" or "cpu", on the CPU without being asked to).
     `model` and `effect` (what the CPU means for the user) are for the log.
 
-    R-3: CUDA/cuDNN when available, CPU otherwise. An
+    R-3: CUDA/cuDNN out of the venv when they work, CPU otherwise. An
     EP that throws during session init aborts the whole InferenceSession
     creation, so a failing EP must not drag the healthy ones down with
     it: on failure we drop the front provider and retry with the rest
@@ -86,6 +121,8 @@ def open_session(path: Path, model: str, effect: str,
     """
     providers = Engine._resolve_providers()
     log.info("%s: requesting providers: %s", model, providers)
+    if providers != ["CPUExecutionProvider"]:
+        use_packages()
     attempts = [providers[i:] for i in range(len(providers))]
     if attempts[-1] != ["CPUExecutionProvider"]:
         attempts.append(["CPUExecutionProvider"])  # always end on the safe path
@@ -111,13 +148,55 @@ def open_session(path: Path, model: str, effect: str,
         and os.getenv("ONNX_PROVIDER") != "CPUExecutionProvider"
     log.info("%s: session providers: %s", model, active)
     # onnxruntime drops to the CPU without an exception when its build or
-    # the CUDA/cuDNN DLLs are missing.
+    # the CUDA/cuDNN packages are missing.
     if fell_back:
         log.warning("%s runs on the CPU, not the GPU (this "
-                    "onnxruntime offers %s): %s. Check "
-                    "CUDA/cuDNN on PATH and `uv sync --project backend`",
+                    "onnxruntime offers %s): %s. Check the "
+                    "graphics driver and `uv sync --project backend`",
                     model, rt.get_available_providers(), effect)
     return session, device, fell_back
+
+
+# Kokoro makes a pause of a tone mark now and then: "ni ... hao" (R-33)
+_TONES = "↓↗↘→"
+BREAK_S = 0.07        # a silence longer than this inside a word is one ...
+BREAK_LEFT_S = 0.045  # ... of which this much stays
+_FRAME = 120          # samples, 5 ms
+
+
+def close_breaks(audio: np.ndarray, edges: np.ndarray, phonemes: str,
+                 ) -> tuple[np.ndarray, np.ndarray]:
+    """Shorten the silences at tone marks inside Chinese words. The marks stay
+    in what Kokoro reads: without them the tones went, too. `edges` (see
+    edges_on_sound) move along. Pauses at punctuation and between words stay."""
+    count = len(audio) // _FRAME
+    if not count or not any(tone in phonemes for tone in _TONES):
+        return audio, edges
+    frames = audio[:count * _FRAME].reshape(count, _FRAME)
+    quiet = np.sqrt((frames ** 2).mean(axis=1)) \
+        < 0.03 * np.percentile(np.abs(audio), 99)
+    # where a silence begins and where it ends, in turn
+    turns = np.flatnonzero(np.diff(np.concatenate(([0], quiet, [0])))) * _FRAME
+    keep, fade = round(BREAK_LEFT_S * SAMPLE_RATE / 2), 48
+    for start, end in reversed(turns.reshape(-1, 2)):
+        if end - start <= BREAK_S * SAMPLE_RATE:
+            continue
+        first = max(int(np.searchsorted(edges, start, "right")) - 2, 0)
+        last = int(np.searchsorted(edges, end, "left"))
+        inside = phonemes[first:last + 1]
+        if not re.search(rf"[{_TONES}]\w", inside) \
+                or re.search(rf"[^\w\s{_TONES}]", inside):
+            continue
+        a, b = start + keep, end - keep
+        rise = np.linspace(0, 1, fade, dtype=audio.dtype)
+        audio = np.concatenate((
+            audio[:a - fade],
+            audio[a - fade:a] * (1 - rise) + audio[b - fade:b] * rise,
+            audio[b:]))
+        edges = np.where(edges <= a, edges, np.maximum(edges - (b - a), a))
+        log.debug("a break of %d ms in a Chinese word closed",
+                  (end - start) * 1000 // SAMPLE_RATE)
+    return audio, edges
 
 
 class Engine:
@@ -182,7 +261,7 @@ class Engine:
 
     def stream(
         self,
-        text: str,
+        text: str | list[tuple[str, str]],
         voice: str,
         speed: float = 1.0,
         lang: str | None = None,
@@ -192,6 +271,8 @@ class Engine:
         Mirrors kokoro_onnx.Kokoro.create_stream, but keeps the per-batch
         token edges so phoneme timings survive streaming (R-5).
 
+        `text` may be the parts of a sentence, each with its language (R-33,
+        languages.Reader): they are spoken in one go, by the one voice.
         `lang` (an espeak code, e.g. "en-us") pins the phonemizer; when
         omitted it is derived from the voice id at synth time
         (`lang_for_voice`, B-12) so a mid-session voice
@@ -206,12 +287,17 @@ class Engine:
             )
         start_t = time.time()
         kokoro = self.kokoro
+        parts = [(text, lang)] if isinstance(text, str) else \
+            [(words, lang_in(code, voice)) for words, code in text]
+        sounds = " ".join(self._sounds(*part) for part in parts)
         voice_style, phonemes, batches = kokoro._prepare(
-            text, voice, speed, lang, False, SENTENCE_PAUSE, CLAUSE_PAUSE
+            _LOOSE_MARK.sub(r"\1", sounds),
+            voice, speed, lang, True, SENTENCE_PAUSE, CLAUSE_PAUSE
         )
         log.info(
             "utterance: %d chars, %d phonemes, %d batches (voice=%s lang=%s)",
-            len(text), len(phonemes), len(batches), voice, lang,
+            sum(len(words) for words, _ in parts), len(phonemes), len(batches),
+            voice, "+".join(dict.fromkeys(lang for _, lang in parts)),
         )
         total_audio = 0.0
         for index, (batch_phonemes, pause) in enumerate(batches):
@@ -223,9 +309,11 @@ class Engine:
             if edges is not None:
                 from kokoro_onnx.sliding import timings as make_timings
 
-                timings_list = make_timings(
-                    kokoro.tokenizer.known(batch_phonemes), edges, SAMPLE_RATE
-                )
+                known = kokoro.tokenizer.known(batch_phonemes)
+                edges = edges_on_sound(edges, SAMPLE_RATE)
+                if lang_for_voice(voice).startswith("en"):
+                    audio, edges = close_breaks(audio, edges, known)
+                timings_list = make_timings(known, edges, SAMPLE_RATE)
             total_audio += len(audio) / SAMPLE_RATE
             log.debug(
                 "segment %d/%d: %.2fs audio, %d phoneme timings, peak=%.3f "
@@ -240,6 +328,15 @@ class Engine:
             "utterance done: %.2fs audio, %.2fs wall time",
             total_audio, time.time() - start_t,
         )
+
+    def _sounds(self, words: str, lang: str) -> str:
+        if lang in g2p.LANGS:   # espeak does not read those well (R-33)
+            return g2p.sounds(words, lang, self._english)
+        return _ESPEAK_FLAG.sub(
+            "", self.kokoro.tokenizer.phonemize(words, lang))
+
+    def _english(self, words: str) -> str:
+        return self.kokoro.tokenizer.phonemize(words, "en-us")
 
     @staticmethod
     def _check_audio(index: int, total: int, audio: np.ndarray) -> None:

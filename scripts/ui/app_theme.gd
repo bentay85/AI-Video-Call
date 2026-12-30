@@ -70,7 +70,7 @@ static func _make() -> Theme:
 		var color: Color = variation[1]
 		t.set_type_variation(variation[0], "Button")
 		_button(t, variation[0], color, color.lightened(0.12), color)
-		for state in ["normal", "hover", "pressed", "focus"]:
+		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 			var style: StyleBoxFlat = t.get_stylebox(state, variation[0])
 			style.set_corner_radius_all(24)
 			style.content_margin_left = 4

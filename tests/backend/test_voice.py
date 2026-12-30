@@ -15,7 +15,7 @@ import pytest
 
 from src import llm as llm_module
 from src import voice as voice_module
-from src.engine import Segment, lang_for_voice
+from src.engine import Segment, lang_for_voice, lang_in
 from src.trace import TurnTrace
 from src.voice import VoiceSession, voice_id
 
@@ -84,10 +84,12 @@ class FakeEngine:
         return preferred
 
     def stream(self, text, voice, speed=1.0, lang=None):
+        parts = [(text, None)] if isinstance(text, str) else text
         with self._lock:
-            self.texts.append(text)
-            self.langs.append(lang if lang is not None
-                              else lang_for_voice(voice))
+            self.texts.append(" ".join(words for words, _ in parts))
+            self.langs.append("+".join(
+                lang or (lang_in(code, voice) if code else lang_for_voice(voice))
+                for _, code in parts))
         yield Segment(audio=np.zeros(4800, np.float32), sample_rate=24000,
                       timings=[])
 
@@ -168,7 +170,8 @@ class FakeLlm:
         self.looked: list[tuple] = []  # image and source of each prime()
 
     def prime(self, url, history=None, system_prompt=None, image=None,
-              source=""):
+              source="", language="English", several=False, tools=None):
+        self.language, self.several = language, several
         self.looked.append((image, source))
         self.primed.append(history)
         self.prompts.append(system_prompt)
@@ -178,6 +181,9 @@ class FakeLlm:
 
     def health(self, url, timeout=3.0):
         return True
+
+    def context_length(self, url, timeout=3.0):
+        return 8192
 
     def has_vision(self, url, timeout=3.0):
         return False  # exercises the "no image input" warning path
@@ -189,7 +195,12 @@ class FakeLlm:
                            "image": image, "history": list(history or []),
                            "cancel": kw.get("cancel"),
                            "kw": {k: v for k, v in kw.items()
-                                  if k not in ("cancel", "trace")}})
+                                  if k not in ("cancel", "trace",
+                                               "on_tokens", "language", "clock",
+                                               "tools", "steps", "on_calls",
+                                               "several")}})
+        self.clock = kw.get("clock")
+        self.language, self.several = kw.get("language"), kw.get("several")
         if self.error is not None:
             raise self.error
         pieces = self.pieces if self.pieces is not None else [self.reply]
@@ -211,8 +222,9 @@ class FakeStt:
         self.error = error
         self.calls: list[np.ndarray] = []
 
-    def transcribe(self, audio):
+    def transcribe(self, audio, language=None):
         self.calls.append(audio)
+        self.language = language
         if self.error is not None:
             raise self.error
         return self.transcript
@@ -596,6 +608,59 @@ def test_mic_close_and_reopen_keep_the_conversation():
         session.stop()
 
 
+@pytest.mark.parametrize("comes", [True, False])
+def test_the_user_waits_until_the_microphone_hears(comes, monkeypatch):
+    """R-18: a Bluetooth microphone is open for seconds before any sound."""
+    monkeypatch.setattr("src.voice.MIC_WAIT_S", 60 if comes else 0.2)
+    session, sink, engine, mic, llm, vad = make_session()
+    mic.heard = threading.Event()
+    session.start()
+    try:
+        def states():
+            return [(m["on"], m["hears"]) for m in sink.frames()[0]
+                    if m["type"] == "mic_state"]
+        assert states()[0] == (True, False)
+        if comes:
+            mic.heard.set()
+        sink.until(lambda: len(states()) == 2, what="the microphone")
+        assert states()[1] == (True, True)
+    finally:
+        session.stop()
+
+
+def test_echo_cancellation_starts_before_the_microphone(monkeypatch):
+    """R-34: the other way round it took 3.3 s with a Bluetooth one."""
+    order = []
+
+    class Echo:
+        def __init__(self, speaker):
+            pass
+
+        def start(self):
+            order.append("echo")
+
+        def stop(self):
+            order.append("echo off")
+
+    monkeypatch.setattr("src.voice.EchoCanceller", Echo)
+    session, sink, engine, mic, llm, vad = make_session()
+    session._echo_opts = {"on": True}
+
+    def broken():
+        order.append("mic")
+        raise RuntimeError("no such device")
+
+    mic.start = broken
+    session.start(mic=False)
+    try:
+        with pytest.raises(RuntimeError, match="no such device"):
+            session.start_mic()
+        assert order == ["echo", "mic", "echo off"]
+        assert not session.mic_on
+    finally:
+        session.stop()
+
+
 def test_start_mic_needs_a_live_llm():
     """Opening the microphone fails fast (that is an explicit user action);
     the closed-mic conversation path does not check at start."""
@@ -635,6 +700,125 @@ def test_the_llm_is_told_the_avatars_name():
         assert session._persona() == llm_module.with_name("Pirate", "Bob")
         session.apply_options(voice="af_heart")
         assert "Bob" in session._persona()      # not sent: stays
+    finally:
+        session.stop()
+
+
+def test_the_language_reaches_the_ears_and_the_replies():
+    """R-33: also when it is read ahead, or the LLM reads all of it twice."""
+    session, sink, engine, mic, llm, vad = make_session()
+    stt = FakeStt()
+    session._stt = stt
+    session.apply_options(user_language="de")
+    session.start(mic=False)
+    try:
+        session.prepare()
+        assert _wait_for(lambda: llm.primed) and llm.language == "English"
+        session._hear(9, np.zeros(16000, np.float32), None, TurnTrace(9))
+        assert stt.language == "de"
+        session.apply_options(user_language="", voice="jf_alpha")
+        assert session._home == "ja", "the voice says it when nothing is set"
+        session.submit_text("hi")
+        sink.until(lambda: "end" in sink.types(), what="end")
+        assert llm.language == "Japanese"
+        assert llm.several
+        session._hear(9, np.zeros(16000, np.float32), None, TurnTrace(9))
+        assert stt.language is None, "speech-to-text detects it"
+        session.apply_options(avatar_language="fr", user_language="ja")
+        session.submit_text("hi")
+        assert _wait_for(lambda: sink.types().count("end") == 2)
+        assert llm.language == "French" and not llm.several
+        session._hear(9, np.zeros(16000, np.float32), None, TurnTrace(9))
+        assert stt.language == "ja"
+        session.apply_options(speed=1.0)
+        assert session._home == "fr" and session._user_language == "ja", "stays"
+    finally:
+        session.stop()
+
+
+@pytest.mark.parametrize("one, langs", [
+    (False, ["en-us+fr-fr+en-us", "en-us+ja", "en-us"]),
+    (True, ["en-us+fr-fr+en-us", "en-us+ja", "en-us"])])
+def test_tags_pick_the_sounds_and_are_not_shown(one, langs):
+    """R-33: only the LLM sees its own tags again, so that it keeps on."""
+    pieces = ["[e", "n] It is <f", "r>au revoir</", "fr> in French. Or <ja>",
+              "さようなら</ja>", "! Try it."]
+    session, sink, engine, mic, llm, vad = make_session(pieces=pieces)
+    session.apply_options(voice="af_heart",
+                          avatar_language="en" if one else "")
+    session.start(mic=False)
+    try:
+        session.submit_text("how do I say goodbye?")
+        sink.until(lambda: "end" in sink.types(), what="end")
+        assert engine.langs == langs
+        assert engine.texts[0].startswith("It is au revoir")
+        frames = sink.frames()[0]
+        shown = [m["text"] for m in frames if m["type"] == "voice_reply_part"]
+        assert shown == ["It is au revoir in French.", "Or さようなら!", "Try it."]
+        assert [m["text"] for m in frames if m["type"] == "voice_reply"] \
+            == [" ".join(shown)]
+        assert session._history[-1]["reply"] == "".join(pieces)
+        assert llm.clock.startswith("[Now: ") \
+            and llm.clock.endswith(llm_module.ONLY_NOTE) \
+            and session._history[-1]["clock"] == llm.clock, "R-41"
+    finally:
+        session.stop()
+
+
+def test_the_avatar_waits_for_its_name():
+    """R-35: before it nothing is answered, shown, kept or looked at."""
+    sink, llm, stt = FakeSink(), FakeLlm(), FakeStt()
+    capture = FakeCapture()
+    session = VoiceSession(FakeEngine(), sink, llm=llm, stt=stt,
+                           mic=FakeMic(), vad_model=FakeScriptedVad([0.1]),
+                           capture=capture, avatar_name="Jane", wake=True)
+    session.start()
+
+    def asleep():
+        return [m["asleep"] for m in sink.frames()[0]
+                if m["type"] == "voice_asleep"]
+
+    def ends():
+        return sink.types().count("end")
+
+    try:
+        assert asleep() == [True]
+        grabs = capture.grabs
+        stt.transcript = "What a nice day."
+        session._on_utterance(np.zeros(16000, np.float32))
+        assert _wait_for(lambda: stt.calls)
+        time.sleep(0.2)
+        assert stt.calls and not llm.calls and session._history == []
+        assert not {"voice_user", "voice_user_pending"} & set(sink.types())
+        assert capture.grabs == grabs
+
+        stt.transcript = "Jane, how are you?"
+        session._on_utterance(np.zeros(16000, np.float32))
+        sink.until(lambda: ends() == 1, what="the answer")
+        assert llm.calls[0]["text"] == "Jane, how are you?"
+        assert not llm.calls[0]["history"] and asleep() == [True, False]
+        session.playback_finished(f"voice-{session._turn}")
+
+        stt.transcript = "And tomorrow?"   # no timeout, no name needed
+        session._on_utterance(np.zeros(16000, np.float32))
+        sink.until(lambda: ends() == 2, what="the second answer")
+        session.playback_finished(f"voice-{session._turn}")
+
+        stt.transcript = "Bye, Jane."
+        session._on_utterance(np.zeros(16000, np.float32))
+        sink.until(lambda: ends() == 3, what="the farewell")
+        assert asleep() == [True, False, True]
+        session.playback_finished(f"voice-{session._turn}")
+
+        stt.transcript = "Now what?"
+        session._on_utterance(np.zeros(16000, np.float32))
+        time.sleep(0.4)
+        assert len(llm.calls) == 3
+        session.submit_text("typed")       # always answered
+        sink.until(lambda: ends() == 4, what="the typed one")
+        assert session.asleep
+        session.apply_options(wake=False)
+        assert asleep()[-1] is False
     finally:
         session.stop()
 
@@ -712,17 +896,17 @@ def test_synth_language_follows_the_voice():
     phonemes and a mid-session voice switch (R-16 picker) stays
     consistent instead of pinning everything to en-us."""
     session, sink, engine, mic, llm, vad = make_session()
-    session.apply_options(voice="jf_alpha")     # Japanese voice
+    session.apply_options(voice="jf_alpha")
     session.start(mic=False)                    # typed turns only
     try:
         assert session.submit_text("go")
         sink.until(lambda: engine.langs
                    and all(l == "ja" for l in engine.langs),
                    what="ja synths")
-        session.apply_options(voice="af_heart")  # switch to American
+        session.apply_options(voice="bf_emma")   # British
         assert session.submit_text("again")
         sink.until(lambda: len(engine.langs) >= 4, what="second turn")
-        assert engine.langs[-1] == "en-us"
+        assert engine.langs[-1] == "en-gb"
         assert session.lang is None             # nothing was pinned
     finally:
         session.stop()
@@ -1179,7 +1363,7 @@ def test_barge_in_closes_user_placeholder():
     session, sink, engine, mic, llm, vad = make_session(
         probs=[0.9] * 6 + [0.0] * 30)
 
-    def slow(audio):
+    def slow(audio, language):
         hearing.set()
         release.wait(5.0)
         return "too late"
@@ -1221,6 +1405,26 @@ def test_session_without_a_voice_uses_the_default():
         assert session.submit_text("hi")
         sink.until(lambda: "end" in sink.types(), what="end frame")
         assert set(voices) == {"am_adam"}
+    finally:
+        session.stop()
+
+
+def test_a_language_the_user_asked_for_stays():
+    """R-33: also for questions in another one."""
+    session, sink, engine, mic, llm, vad = make_session()
+    session.start(mic=False)
+    try:
+        for i, (text, reply) in enumerate((
+                ("Speak Chinese from now on.", "[zh] 好的。"),
+                ("What am I doing?", "[zh] 你好。"),
+                ("English again.", "[en] Sure."),
+                ("Fine.", "[en] Yes."))):
+            llm.reply = reply
+            session.submit_text(text)
+            sink.until(lambda: sink.types().count("end") == i + 1, what="end")
+            session.playback_finished(f"voice-{session._turn}")
+        assert [c["kw"].get("asked", "") for c in llm.calls] == [
+            "", "zh", "zh", "en"]
     finally:
         session.stop()
 
@@ -1622,7 +1826,72 @@ def test_a_failed_preparation_is_logged_once_and_harmless(monkeypatch, caplog):
         session.stop()
 
 
-def test_history_keeps_the_last_six_turns():
+def test_context_settings_reach_a_running_conversation():
+    """R-39: more turns and older pictures, from the next turn on."""
+    session, sink, engine, mic, llm, vad = make_session()
+    session.start(mic=False)
+    picture = np.zeros((90, 120, 3), np.uint8)
+    try:
+        session.apply_options(context={"history": "turns", "turns": 8,
+                                       "pictures": 0})
+        for i in range(9):
+            session.submit_text(f"question {i}", image=picture)
+            sink.until(lambda: sink.types().count("end") == i + 1,
+                       what=f"end of turn {i}")
+            session.playback_finished(voice_id(i + 1))
+        history = llm.calls[8]["history"]
+        assert len(history) == 8
+        assert all(h["image"].startswith("data:image/") for h in history)
+        assert all(llm_module.KEPT_PICTURES in p for p in llm.prompts)
+        session.apply_options(context={"history": "turns", "turns": 2})
+        session.submit_text("last")
+        sink.until(lambda: sink.types().count("end") == 10, what="end")
+        assert len(session._history) == 2
+        assert not any("image" in h for h in session._history)
+    finally:
+        session.stop()
+
+
+def test_a_request_that_is_too_long_is_repeated_shorter():
+    session, sink, engine, mic, llm, vad = make_session()
+    ask = llm.ask
+
+    def strict(url, text, history=None, **kw):
+        if len(history) > 1:
+            raise llm_module.ContextFull("too long")
+        return ask(url, text, history, **kw)
+
+    llm.ask = strict
+    session._history = [{"transcript": str(i), "reply": "r"} for i in range(6)]
+    session.start(mic=False)
+    try:
+        session.submit_text("hello")
+        sink.until(lambda: "end" in sink.types(), what="end of the reply")
+        assert "voice_error" not in sink.types()
+        assert [h["transcript"] for h in llm.calls[0]["history"]] == ["5"]
+    finally:
+        session.stop()
+
+
+def test_what_was_dropped_is_read_again_before_the_next_turn(monkeypatch):
+    """R-39: during the reply, not when the user waits for the next one."""
+    session, sink, engine, mic, llm, vad = make_session()
+    session.apply_options(context={"history": "turns"})
+    session._history = [{"transcript": str(i), "reply": "r"} for i in range(6)]
+    session.start(mic=False)
+    try:
+        session.submit_text("hello")
+        sink.until(lambda: "end" in sink.types(), what="end of the reply")
+        assert _wait_for(lambda: llm.primed)
+        assert [h["transcript"] for h in llm.primed[-1]] == [
+            "1", "2", "3", "4", "5", "hello"]
+        time.sleep(0.4)
+        assert len(llm.primed) == 1, "once"
+    finally:
+        session.stop()
+
+
+def test_history_keeps_all_turns_that_fit():
     session, sink, engine, mic, llm, vad = make_session()
     session.start(mic=False)
     try:
@@ -1632,7 +1901,7 @@ def test_history_keeps_the_last_six_turns():
                        what=f"end of turn {i}")
             session.playback_finished(voice_id(i + 1))
         assert [h["transcript"] for h in llm.calls[7]["history"]] == [
-            f"question {i}" for i in range(1, 7)]
+            f"question {i}" for i in range(7)]
         assert all(h["reply"] for h in llm.calls[7]["history"])
     finally:
         session.stop()

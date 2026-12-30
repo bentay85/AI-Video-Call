@@ -84,7 +84,7 @@ def test_listens_on_loopback_and_warms_up_both_avatar_voices(run_main):
     seen = run_main()
     assert (seen["host"], seen["port"]) == ("127.0.0.1", 8765)
     assert seen["engine"].voices == ["am_adam", "af_heart"]
-    assert seen["stt"].opts == {"device": "gpu", "punctuation": True}
+    assert seen["stt"].opts == {"device": "gpu"}
     assert seen["models"].stt is seen["stt"]      # loaded once, shared by all sessions
     assert isinstance(seen["models"].vad, FakeVad)
 
@@ -120,9 +120,9 @@ def test_speech_to_text_loads_as_chosen_before(run_main, monkeypatch):
     """R-32: chosen on the Setup page while nothing is loaded yet."""
     monkeypatch.setattr("sys.argv", ["backend", "--wait"])
     models = run_main()["models"]
-    models.set_stt({"type": "stt", "device": "cpu", "punctuation": False})
+    models.set_stt({"type": "stt", "device": "cpu"})
     models.load()
-    assert models.stt.opts == {"device": "cpu", "punctuation": False}
+    assert models.stt.opts == {"device": "cpu"}
     assert models.stt.changes == []     # not loaded twice
 
 
@@ -137,7 +137,7 @@ def test_speech_to_text_settings_over_the_link():
         def __init__(self):
             super().__init__()
             self.steps = iter([{"type": "stt", "device": "cpu"},
-                               {"type": "stt", "punctuation": False},
+                               {"type": "stt"},
                                {"type": "ping"}])
 
         def __aiter__(self):
@@ -156,8 +156,8 @@ def test_speech_to_text_settings_over_the_link():
     ws = Ws()
     asyncio.run(asyncio.wait_for(
         server.handler(ws, Models(WarmEngine(), stt)), 10))
-    assert stt.changes == [{"device": "cpu", "punctuation": True},
-                           {"device": "gpu", "punctuation": False}]
+    assert stt.changes == [{"device": "cpu"},
+                           {"device": "gpu"}]
     frames = [json.loads(s) for s in ws.sent if isinstance(s, str)]
     warnings = [f for f in frames if f["type"] == "voice_warning"]
     assert len(warnings) == 1 and "no memory" in warnings[0]["message"]
@@ -218,7 +218,7 @@ def test_says_where_the_models_run(monkeypatch):
 
 
 def test_no_places_before_the_models_are_loaded(monkeypatch):
-    answer = ask_places(Models(load=lambda: (None, None, None)), monkeypatch)
+    answer = ask_places(Models(load=lambda: (None, None, None, None)), monkeypatch)
     assert answer == {"type": "places", "llm_bytes": 5}
 
 
@@ -233,7 +233,7 @@ def test_models_are_loaded_over_the_link(monkeypatch):
         tries.append(1)
         if len(tries) == 1:
             raise RuntimeError("out of memory")
-        return WarmEngine(), None, FakeVad()
+        return WarmEngine(), None, FakeVad(), None
 
     class Ws:
         """Sends the next command once the last one was answered."""
@@ -280,7 +280,7 @@ def test_voices_are_known_before_the_models_are_loaded(tmp_path, caplog):
     """R-16: the avatar's voice is picked on the Setup page meanwhile."""
     import numpy as np
     path = tmp_path / "voices.bin"
-    models = Models(load=lambda: (WarmEngine(), None, None), voices_path=path)
+    models = Models(load=lambda: (WarmEngine(), None, None, None), voices_path=path)
     assert models.voices() == [], "not downloaded yet"
     path.write_bytes(b"half a file")
     assert models.voices() == [] and "cannot read the voices" in caplog.text
@@ -458,14 +458,12 @@ def test_requirements_cover_what_the_backend_loads():
     files = {ROOT / i["path"] for i in items if i["kind"] == "file"}
     assert {paths.DEFAULT_MODEL_PATH, paths.DEFAULT_VOICES_PATH,
             paths.DEFAULT_STT_MODEL_PATH, paths.DEFAULT_VAD_MODEL} <= files
-    assert paths.DEFAULT_STT_RUNTIME in {
-        ROOT / i["dest"] for i in items if i["kind"] == "archive"}
 
 
 def test_pinned_builds_are_documented_and_installed():
     text = (ROOT / "DEVLOG.md").read_text(encoding="utf-8")
     for item in _requirements():
-        if item["id"] not in ("llama", "nemo"):
+        if item["id"] != "llama":
             continue
         assert item["build"] in text
         marker = ROOT / item["dest"] / "build.txt"

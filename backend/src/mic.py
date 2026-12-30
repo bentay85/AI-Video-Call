@@ -15,6 +15,7 @@ import logging
 import queue
 import sys
 import threading
+import time
 from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -219,6 +220,12 @@ class Microphone:
         self.q: queue.Queue[np.ndarray] = queue.Queue()
         self._factory = stream_factory
         self._stream = None
+        self.echo = None   # an echo.EchoCanceller that is running (R-34)
+        self._echo_failed = False
+        # Set by the first sound: a Bluetooth microphone delivers nothing, or
+        # pure zeros, for seconds after it was opened (R-18).
+        self.heard = threading.Event()
+        self._started = 0.0
         # Human-readable name of the device actually opened (diagnostics:
         # a wrong/silent default device is the classic "no voice" cause).
         self.active_device_name: Optional[str] = None
@@ -255,6 +262,8 @@ class Microphone:
         global _open_streams
         if self._stream is not None:
             return
+        self.heard.clear()
+        self._started = time.monotonic()
         with _pa_lock:
             self._open()
             _open_streams += 1
@@ -311,6 +320,19 @@ class Microphone:
             # underruns/overruns are expected occasionally; keep them rare
             logger.warning("audio callback status: %s", status)
         block = np.asarray(indata[:, 0], dtype=np.float32).copy()
+        if not self.heard.is_set() and block.any():
+            self.heard.set()
+            logger.info("first sound from the microphone after %.2f s",
+                        time.monotonic() - self._started)
+        echo = self.echo
+        if echo is not None:   # here, where the time it was heard is known
+            try:
+                block = echo.clean(block)
+            except Exception:
+                if not self._echo_failed:
+                    self._echo_failed = True
+                    logger.exception("echo cancellation failed; the "
+                                     "microphone goes on without it")
         if self.q.qsize() >= _MAX_QUEUED_BLOCKS:
             try:
                 self.q.get_nowait()

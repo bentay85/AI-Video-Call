@@ -11,6 +11,7 @@ extends RefCounted
 
 const AvatarCatalog := preload("res://scripts/avatar_catalog.gd")
 const Log := preload("res://scripts/log.gd")
+const Languages := preload("res://scripts/ui/languages.gd")
 
 ## Emitted after the camera or sharing was switched, so
 ## the host can push it to the backend and refresh what depends on it.
@@ -18,9 +19,13 @@ signal vision_changed()
 ## The system prompt (at once) or a value of a model (debounced like the
 ## save) changed, so the host can push them to the live conversation.
 signal conversation_changed()
-## How Nemotron runs changed (at once): it is no part of a conversation, and
+## How Cohere runs changed (at once): it is no part of a conversation, and
 ## can be changed before one starts.
 signal stt_changed()
+## The tool servers or web search changed (at once, R-36): shared by both pages.
+signal tools_changed()
+## Another version or model was chosen (R-38): the Setup page loads it.
+signal engines_changed()
 ## The user's name changed (at once, for the initials).
 signal name_changed()
 
@@ -45,7 +50,15 @@ const CALL_FACTS := "You are in a video call with {user}. You talk live: " \
 const CALL_BY_NAME := " The user's name is {user}. As in any talk between two " \
 	+ "people, almost all your replies do not contain it. Say it only when " \
 	+ "it is natural, such as in a greeting or when they ask for it."
+## With a location (R-40)
+const PLACE := " {user} is in {place}: they told you, so you know it without a " \
+	+ "picture, and say it when they ask where they are. Use that for what depends on the place, " \
+	+ "such as the weather, the news or what is nearby, also in what you " \
+	+ "search for. Do not ask where they are, and do not bring it up otherwise."
 const MAX_NAME := 40
+const MAX_LOCATION := 80
+## What the backend calls the web search (tools.py), so no server can.
+const SEARCH := "Web search"
 
 var path: String
 var settings: Dictionary = SettingsStore.DEFAULTS.duplicate(true)
@@ -182,6 +195,18 @@ func set_camera(index: int) -> void:
 	save()
 
 
+## The device picked last, by name: "camera", "microphone" or "speakers"; "" =
+## the default one (R-21).
+func device(kind: String) -> String:
+	return settings["devices"][kind]
+
+
+func set_device(kind: String, name: String) -> void:
+	if name != device(kind):
+		settings["devices"][kind] = name
+		save()
+
+
 ## One-line description of a source (tooltip, tile and log).
 func vision_summary(source: String) -> String:
 	if source == CAMERA:
@@ -204,9 +229,10 @@ func prompt() -> String:
 ## What the backend gets: the prompt above and what is true of every call.
 func full_prompt() -> String:
 	var name := user_name()
-	return prompt() + "\n\n" + CALL_FACTS.format({
-		"call": CALL_BY_NAME if name != "" else ""}).format({
-		"user": name if name != "" else "the user"})
+	return prompt() + "\n\n" + (CALL_FACTS.format({
+		"call": CALL_BY_NAME if name != "" else ""})
+		+ (PLACE if location() != "" else "")).format({
+		"user": name if name != "" else "the user", "place": location()})
 
 
 ## The next turn uses this one; an empty one stands for the default.
@@ -237,6 +263,18 @@ func default_avatar_name() -> String:
 	return String(_avatar()["name"])
 
 
+## Another avatar, with the name last used for it. Whoever was called by the new
+## one's default name got it before the gender was picked: it was not for them.
+func set_avatar(index: int) -> void:
+	var before: String = _avatar()["id"]
+	var next: Dictionary = AvatarCatalog.AVATARS[index]
+	if before != next["id"] and String(settings["avatar_names"][before]) \
+			.nocasecmp_to(String(next["name"])) == 0:
+		settings["avatar_names"][before] = ""
+		log_settings("\"%s\" is not kept as the name of %s" % [next["name"], before])
+	put("avatar", String(next["id"]))
+
+
 ## The default name, and an empty one, are stored as "".
 func set_avatar_name(text: String) -> void:
 	text = _clean_name(text)
@@ -246,6 +284,41 @@ func set_avatar_name(text: String) -> void:
 	if text != String(settings["avatar_names"][id]):
 		settings["avatar_names"][id] = text
 		save()
+
+
+## What the avatar always answers in (R-33), "" = Automatic.
+func avatar_language() -> String:
+	var code := String(settings["avatar_language"])
+	return code if Languages.spoken().has(code) else Languages.AUTOMATIC
+
+
+func set_avatar_language(code: String) -> void:
+	put("avatar_language", code)
+
+
+## The only language the avatar listens for (R-33), "" = Automatic.
+func user_language() -> String:
+	var code := String(settings["user_language"])
+	return code if Languages.heard().has(code) else Languages.AUTOMATIC
+
+
+## The dropdown on either page.
+func bind_user_language(picker: OptionButton) -> void:
+	picker.tooltip_text = "The language you speak.\nAutomatic: the avatar " \
+		+ "recognizes it, and you can change it at any time.\nA language: it " \
+		+ "understands only that one. Helps when short sentences are misheard " \
+		+ "as another language"
+	Languages.fill(picker, Languages.heard(), user_language())
+	picker.item_selected.connect(func(item: int) -> void:
+		set_user_language(picker.get_item_metadata(item)))
+
+
+func set_user_language(code: String) -> void:
+	if code == user_language():
+		return
+	settings["user_language"] = code
+	log_settings("user language -> %s" % (code if code != "" else "automatic"))
+	_save_and_apply()
 
 
 ## The voice picked for the chosen avatar, "" = its default (R-16).
@@ -263,8 +336,8 @@ func _avatar() -> Dictionary:
 		AvatarCatalog.index_for(String(settings["avatar"]))]
 
 
-static func _clean_name(text: String) -> String:
-	return " ".join(text.split(" ", false)).left(MAX_NAME)
+static func _clean_name(text: String, longest := MAX_NAME) -> String:
+	return " ".join(text.split(" ", false)).left(longest)
 
 
 # ---------------------------------------------------------- user's name (R-29)
@@ -289,6 +362,30 @@ func set_user_name(text: String) -> void:
 	name_changed.emit()
 
 
+## Where the user is, "" = not told (R-40).
+func location() -> String:
+	return String(settings["location"])
+
+
+## The field on either page, like the one for the name.
+func bind_location(edit: LineEdit) -> void:
+	edit.max_length = MAX_LOCATION
+	edit.placeholder_text = "Not told, for example Singapore"
+	edit.tooltip_text = "Where you are now, for questions like \"What is the " \
+		+ "weather today?\".\nCounts from the next turn on. With web search " \
+		+ "on, it can be part of what is searched for"
+	edit.text = location()
+	edit.text_changed.connect(set_location)
+
+
+func set_location(text: String) -> void:
+	text = _clean_name(text, MAX_LOCATION)
+	if text == location():
+		return
+	settings["location"] = text
+	_save_and_apply()
+
+
 ## "John" -> "J", "Mary Ann Tay" -> "MT", as video calls show who has no picture.
 func initials() -> String:
 	var words := user_name().split(" ", false)
@@ -303,7 +400,7 @@ func initials() -> String:
 # --------------------------------------------------------------- other settings
 
 
-## One value of a model: "sampling" (Qwen4), "stt" (Nemotron), "tts" (Kokoro),
+## One value of a model: "sampling" and "context" (Qwen4), "stt" (Cohere), "tts" (Kokoro),
 ## "vad" (Silero) or "vision" (the pictures for Qwen4). Also "logs".
 func set_value(section: String, key: String, value: Variant) -> void:
 	if settings[section][key] == value:
@@ -314,12 +411,60 @@ func set_value(section: String, key: String, value: Variant) -> void:
 		save()
 		vision_changed.emit()   # has a message of its own
 		return
+	if section == "advanced":
+		save()
+		engines_changed.emit()
+		return
 	if section == "logs":
 		save()   # for the next start, no part of a conversation
 		return
 	_save_and_apply()
 	if section == "stt":
 		stt_changed.emit()
+	if section == "tools":
+		tools_changed.emit()
+
+
+# --------------------------------------------------------- tool servers (R-36)
+
+func tools_opts() -> Dictionary:
+	return {"search": settings["tools"]["search"],
+		"servers": (settings["servers"] as Array).duplicate(true)}
+
+
+func can_add_server(name: String, target: String) -> bool:
+	name = name.strip_edges()
+	return name != "" and target.strip_edges() != "" and name != SEARCH \
+		and not settings["servers"].any(
+			func(s: Dictionary) -> bool: return s["name"] == name)
+
+
+func add_server(name: String, target: String, token: String) -> void:
+	if can_add_server(name, target):
+		settings["servers"].append({"name": name.strip_edges(),
+			"target": target.strip_edges(), "token": token.strip_edges(),
+			"ask": true})
+		_servers_changed("added")
+
+
+func remove_server(name: String) -> void:
+	settings["servers"] = settings["servers"].filter(
+		func(s: Dictionary) -> bool: return s["name"] != name)
+	_servers_changed("removed")
+
+
+func set_server_asks(name: String, on: bool) -> void:
+	for server: Dictionary in settings["servers"]:
+		if server["name"] == name:
+			server["ask"] = on
+	_servers_changed("asks first" if on else "does not ask")
+
+
+## Never logs an address or command: a key can be in it.
+func _servers_changed(what: String) -> void:
+	log_settings("tool server %s, %d now" % [what, settings["servers"].size()])
+	save()
+	tools_changed.emit()
 
 
 ## How wide the user made the transcript (R-20).

@@ -53,6 +53,9 @@ def test_stream_derives_lang_from_voice_unless_pinned():
     class DummyKokoro:
         has_timings = True
 
+        class tokenizer:
+            phonemize = staticmethod(lambda text, lang: text)
+
         def _prepare(self, text, voice, speed, lang, *args):
             seen.append(lang)
             return (None, "", [])  # no batches: stream yields nothing

@@ -30,7 +30,7 @@ func _initialize() -> void:
 	root.add_child(_main)
 	_tts = _main.get_node("Tts")
 	_btn = _main.get_node("UI/Root/BarBg/Bar/Mic/Button")
-	_transcript = _main.get_node("UI/Root/RightPanel/Transcript")
+	_transcript = _main.get_node("UI/Root/RightPanel/Conversation/Transcript")
 
 func _process(_delta: float) -> bool:
 	# Guard against a mid-run script error spinning headless forever.
@@ -295,10 +295,17 @@ func _process(_delta: float) -> bool:
 	_expect_eq(_tts.can_send_turn(), false,
 		"typed turns wait while the link is down")
 
-	# Transcript stays bounded.
-	for i in 40:
+	# R-20: all lines are kept to be saved, the last ones are shown.
+	for i in 250:
 		_feed({"type": "voice_user", "turn": i, "text": "line %d" % i})
-	_expect_eq(_main._transcript.lines.size(), 24, "transcript capped at 24 lines")
+	_expect(_main._transcript.as_text().contains("You: line 0\n")
+		and _transcript.text.contains("line 249")
+		and not _transcript.text.contains("line 49["), "200 lines are shown")
+	# R-18: a microphone that is open but gives no sound yet
+	_feed({"type": "mic_state", "on": true, "hears": false})
+	_expect(_tts.is_mic_active() and not _tts._mic_hears, "open, but not heard yet")
+	_feed({"type": "mic_state", "on": true, "hears": true})
+	_expect(_tts._mic_hears, "now it is")
 
 	# Mute (R-18): only the microphone closes; the backend's conversation
 	# session (and the text box) stays alive.

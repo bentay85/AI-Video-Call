@@ -16,6 +16,7 @@ extends Node
 ## binary PCM16 mono frames, one binary frame per segment.
 
 signal segment_received(segment: Dictionary)  # header + "start_time" (stream sec)
+signal face_received(face: Dictionary)  # the message + "start_time" (stream sec)
 signal speaking_changed(speaking: bool)
 signal stream_reset             # positions start at 0 again: old segments are void
 signal speak_error(utterance_id: String, message: String)
@@ -32,10 +33,15 @@ signal voice_state_changed(state: String)     # idle/listening/thinking/speaking
 signal mic_state_changed(mic_on: bool)        # microphone open/closed (R-18)
 signal voice_level(level: float)              # mic level meter, throttled
 signal voice_image_used()                     # the dropped image was answered
+signal models_checked(speech: String, llm: String)   # "" = fine (R-38)
+signal tools_received(servers: Array)        # their states (R-36)
+signal voice_tool(call: Dictionary)          # the avatar uses a tool
+signal voice_asleep(asleep: bool)            # waits for the avatar's name (R-35)
 signal voice_user_pending()                   # mic turn began; transcript comes later
 signal voice_user_said(turn: int, text: String)      # the heard transcript
 signal voice_reply_part(turn: int, text: String)     # one reply sentence, live
 signal voice_assistant_said(turn: int, text: String)  # assistant reply (full)
+signal voice_sources(sources: Array)          # pages behind the reply (R-42)
 signal voice_interrupted(turn: int)           # barge-in took effect
 signal voice_failed(message: String)          # backend could not run the turn
 signal voice_warning(message: String)         # non-fatal (e.g. no picture)
@@ -44,6 +50,8 @@ signal preview_frame(source: String, texture: ImageTexture)
 
 const Log := preload("res://scripts/log.gd")
 
+## The tests set TALKAVATAR_BACKEND, so that they do not talk to the backend of
+## an app that is running.
 const URL: String = "ws://127.0.0.1:8765"
 const RECONNECT_DELAY: float = 2.0
 
@@ -68,14 +76,17 @@ var _was_connected: bool = false
 # Latency tracing: the "segment" header JSON that precedes
 # each binary PCM frame, consumed by _on_pcm_frame.
 var _pending_hdr: Dictionary = {}
+var _utterance_starts: Dictionary = {}   # id -> where its audio starts (stream sec)
 # Voice conversation state (R-12; the mic gate is separate since R-18).
 var _mic_wanted: bool = false       # not muted by the user
 var _mic_active: bool = false       # backend reports the microphone open
+var _mic_hears: bool = false        # and that sound comes from it
 var _next_prepare_ms := 0
 var _conversation_ready := false    # backend session alive (voice_start sent)
 var _voice_opts: Dictionary = {}    # resent with voice_start on (re)connect
 var _load_wanted := false
-var _stt := {}   # how Nemotron runs, as last set
+var _tools := {}   # tool servers and web search (R-36), as last set
+var _stt := {}   # how Cohere runs, as last set
 var _played_pending: Dictionary = {}  # voice ids whose audio is not fully played
 # Vision attachment (R-18): the dropped image (base64) waiting to reach the
 # backend, and the vision settings last sent.
@@ -114,11 +125,14 @@ func _connect() -> void:
 	# buffer would close the socket on them (matches backend max_size 2**22).
 	_ws.inbound_buffer_size = 4 * 1024 * 1024
 	_ws.outbound_buffer_size = 4 * 1024 * 1024
-	var err := _ws.connect_to_url(URL)
+	var url := OS.get_environment("TALKAVATAR_BACKEND")
+	if url.is_empty():
+		url = URL
+	var err := _ws.connect_to_url(url)
 	if err != OK:
 		push_error("TtsClient: connect_to_url failed (%s), retrying" % error_string(err))
 		_next_retry_ms = Time.get_ticks_msec() + int(RECONNECT_DELAY * 1000.0)
-	Log.log("TtsClient: connecting to %s" % URL)
+	Log.log("TtsClient: connecting to %s" % url)
 
 ## Queue speech. Safe to call while the avatar is already talking (R-8).
 func speak(text: String) -> String:
@@ -147,13 +161,16 @@ func speak(text: String) -> String:
 	return id
 
 ## Current position on the generator stream in seconds (sample-accurate
-## against segment start_times pushed by this client).
+## against segment start_times pushed by this client). The generator's own
+## clock also runs while it has nothing to play: that time is not counted, and
+## the position waits at the end of the sound received so far.
 func get_stream_position() -> float:
 	if _playback == null:
 		return 0.0
-	return _playback.get_playback_position() \
+	return minf(_playback.get_playback_position() - _silent_s \
 		+ AudioServer.get_time_since_last_mix() \
-		- AudioServer.get_output_latency()
+		- AudioServer.get_output_latency(),
+		float(_frames_received) / float(_sample_rate()))
 
 func is_speaking() -> bool:
 	return _speaking
@@ -184,7 +201,7 @@ func load_models() -> void:
 		_send_load()
 
 
-## How Nemotron runs (R-32): {"device": "gpu" | "cpu", "punctuation": bool}.
+## How Cohere runs (R-32): {"device": "gpu" | "cpu"}.
 ## Also before the models are loaded: they then load that way.
 func set_stt(opts: Dictionary) -> void:
 	if opts == _stt:
@@ -192,6 +209,25 @@ func set_stt(opts: Dictionary) -> void:
 	_stt = opts.duplicate()
 	if is_connected_to_server():
 		_send_stt()
+
+
+## The tool servers (R-36), see settings_panel.gd tools_opts().
+func set_tools(opts: Dictionary) -> void:
+	if opts == _tools:
+		return
+	_tools = opts.duplicate(true)
+	if is_connected_to_server():
+		_send_tools()
+
+
+func _send_tools() -> void:
+	var cmd := {"type": "tools"}
+	cmd.merge(_tools)
+	if _ws.send_text(JSON.stringify(cmd)) != OK:
+		push_warning("TtsClient: tool servers send failed")
+	else:   # not which: a key can be in a command
+		Log.log("TtsClient: %d tool servers sent, web search %s" % [
+			_tools["servers"].size(), _tools["search"]])
 
 
 func _send_stt() -> void:
@@ -228,6 +264,13 @@ func ask_places(llm_port: int) -> void:
 	if not is_connected_to_server() or _ws.send_text(JSON.stringify(
 			{"type": "places", "llm_port": llm_port})) != OK:
 		push_warning("TtsClient: places request send failed")
+
+
+## Have the loaded models tried out (R-38): models_checked follows.
+func check_models(llm_port: int) -> void:
+	if not is_connected_to_server() or _ws.send_text(JSON.stringify(
+			{"type": "check", "llm_port": llm_port})) != OK:
+		push_warning("TtsClient: check request send failed")
 
 
 func _send_load() -> void:
@@ -330,6 +373,11 @@ func _log_voice_transition(text: String) -> void:
 
 func is_mic_active() -> bool:
 	return _mic_active
+
+
+## Switched on, but it cannot hear the user yet (R-18).
+func is_mic_starting() -> bool:
+	return _mic_wanted and not _mic_hears and is_connected_to_server()
 
 
 ## True while the user has the microphone switched on (even before the
@@ -517,6 +565,8 @@ func _process(_delta: float) -> void:
 			_send_attach()
 		if not _stt.is_empty():
 			_send_stt()   # before the models are loaded
+		if not _tools.is_empty():
+			_send_tools()
 		if _load_wanted:
 			_send_load()
 		if _preview_wanted:
@@ -539,6 +589,7 @@ func _on_link_lost() -> void:
 		% _active_ids.size())
 	_conversation_ready = false
 	_mic_active = false
+	_mic_hears = false
 	_active_ids.clear()
 	_played_pending.clear()   # these turns belong to the lost session
 	_pending_hdr = {}
@@ -582,10 +633,18 @@ func _on_text_frame(text: String) -> void:
 			# All earlier segments' audio has already been queued, so total
 			# queued samples so far is this segment's start on the stream.
 			seg["start_time"] = float(_frames_received) / float(_sample_rate())
+			if int(msg.get("segment", 0)) == 0:
+				_utterance_starts[sid] = seg["start_time"]
 			Log.log("TtsClient: segment %s/%s dur=%.2fs visemes=%d start=%.2f" % [
 				msg.get("id"), msg.get("segment"), msg.get("duration", 0.0),
 				(msg.get("visemes") as Array).size(), seg["start_time"]])
 			segment_received.emit(seg)
+		"face":
+			# Comes after its audio (R-7). Unknown: that audio was dropped.
+			var start: Variant = _utterance_starts.get(String(msg.get("id", "")))
+			if start != null:
+				msg["start_time"] = float(start) + float(msg.get("start", 0.0))
+				face_received.emit(msg)
 		"end":
 			var id := String(msg.get("id", ""))
 			_active_ids.erase(id)
@@ -617,8 +676,20 @@ func _on_text_frame(text: String) -> void:
 			# R-18: the microphone is a separate gate; the conversation
 			# session stays alive while it is closed.
 			_mic_active = bool(msg.get("on", false))
-			Log.log("TtsClient: mic open=%s" % str(_mic_active))
+			_mic_hears = _mic_active and bool(msg.get("hears", true))
+			Log.log("TtsClient: mic open=%s hears=%s" % [_mic_active, _mic_hears])
 			mic_state_changed.emit(_mic_active)
+		"checked":
+			models_checked.emit(str(msg.get("speech", "")),
+				str(msg.get("llm", "")))
+		"tools":
+			var list: Variant = msg.get("servers")
+			tools_received.emit(list if list is Array else [])
+		"voice_tool":
+			voice_tool.emit(msg)
+		"voice_asleep":
+			Log.log("TtsClient: asleep=%s" % msg.get("asleep"))
+			voice_asleep.emit(bool(msg.get("asleep", false)))
 		"voice_level":
 			voice_level.emit(float(msg.get("level", 0.0)))
 		"voice_user_pending":
@@ -632,6 +703,9 @@ func _on_text_frame(text: String) -> void:
 		"voice_reply":
 			voice_assistant_said.emit(int(msg.get("turn", 0)),
 				String(msg.get("text", "")))
+		"voice_sources":
+			var pages: Variant = msg.get("sources")
+			voice_sources.emit(pages if pages is Array else [])
 		"voice_interrupted":
 			Log.log("TtsClient: voice turn %d interrupted" % int(msg.get("turn", 0)))
 			voice_interrupted.emit(int(msg.get("turn", 0)))
@@ -763,6 +837,10 @@ func _pump_push_queue() -> void:
 	if _playback == null or _push_queue.is_empty():
 		return
 	var space := _playback.get_frames_available()
+	if space >= _buffer_frames:
+		# It ran empty: what its clock is ahead of the sound was silence.
+		_silent_s = maxf(_silent_s, _playback.get_playback_position()
+			- float(_frames_pushed) / float(_sample_rate()))
 	while space > 0 and not _push_queue.is_empty():
 		var chunk: PackedVector2Array = _push_queue[0]
 		var take: int = mini(chunk.size() - _push_offset, space)
@@ -816,6 +894,7 @@ func _report_played() -> void:
 ## it), so the log says how long the avatar was actually starved.
 var _underrun_id := ""
 var _underrun_start_ms := -1
+var _silent_s := 0.0   # how long this stream has had nothing to play
 var _buffer_frames := 0   # room in the empty buffer (more than was asked for)
 
 func _check_underrun() -> void:
@@ -839,8 +918,10 @@ func _reset_stream() -> void:
 	_push_offset = 0
 	_frames_pushed = 0
 	_frames_received = 0
+	_silent_s = 0.0
 	_underrun_start_ms = -1
 	_underrun_id = ""
+	_utterance_starts.clear()
 	stream_reset.emit()
 
 func _set_speaking(value: bool) -> void:

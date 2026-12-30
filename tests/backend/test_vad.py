@@ -135,6 +135,55 @@ def test_silent_channel_rejected_and_vad_reset():
     assert tr.vad.triggered is False  # reset_states keeps it from re-firing
 
 
+def test_a_quiet_rest_of_the_avatars_voice_does_not_interrupt_it():
+    """R-34: after a turn of the user, what the echo canceller left of the
+    first reply (28 times quieter) was taken for them."""
+    def chunks(n, level):
+        return [np.full(MIC_BLOCK, level, np.float32) for _ in range(n)]
+    tr, rec = make_tracker([0.9] * 8 + [0.0] * 20 + [0.9] * 20)
+    for c in chunks(8, 0.3) + chunks(20, 0.0):
+        tr.feed(c)
+    assert len(rec["utterances"]) == 1
+    tr.set_state("speaking")
+    for c in chunks(10, 0.02):
+        tr.feed(c)
+    assert rec["barge"] == 0 and not tr.in_speech
+    for c in chunks(2, 0.1):     # the user, over the avatar's voice
+        tr.feed(c)
+    assert rec["barge"] == 1 and tr.in_speech
+
+
+@pytest.mark.parametrize("level", [0.02, 0.3])
+def test_nothing_interrupts_while_the_room_is_learnt(level):
+    """R-34: the user has typed so far, so their loudness is not known."""
+    learning = [True]
+    tr, rec = make_tracker([0.9] * 20, initial_state="speaking",
+                           learning=lambda: learning[0])
+    for _ in range(10):
+        tr.feed(np.full(MIC_BLOCK, level, np.float32))
+    assert rec["barge"] == 0
+    learning[0] = False
+    tr.feed(np.full(MIC_BLOCK, level, np.float32))
+    assert rec["barge"] == 1
+
+
+def test_a_reply_plays_before_all_of_it_is_made():
+    """The state is still "thinking" then."""
+    tr, rec = make_tracker([0.9] * 20, initial_state="thinking",
+                           learning=lambda: True, audible=lambda: True)
+    for c in loud_chunks(10):
+        tr.feed(c)
+    assert rec["barge"] == 0
+
+
+def test_the_users_first_words_need_no_level():
+    tr, rec = make_tracker([0.9] * 8, initial_state="listening",
+                           learning=lambda: True)
+    for _ in range(8):
+        tr.feed(np.full(MIC_BLOCK, 0.02, np.float32))
+    assert tr.in_speech
+
+
 def test_barge_in_during_thinking():
     probs = [0.9] * 8
     tr, rec = make_tracker(probs, initial_state="thinking")

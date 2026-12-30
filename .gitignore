@@ -4,6 +4,7 @@
 
 # Python backend
 .venv/
+backend/newest/
 __pycache__/
 
 # Runtime logs (with the pid files of R-15 in logs/run/) and downloaded model weights

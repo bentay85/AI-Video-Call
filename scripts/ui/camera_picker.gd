@@ -1,8 +1,8 @@
 extends RefCounted
 ## The camera dropdown on the Setup page (R-28). The backend lists the cameras,
 ## when it is reached and whenever one comes or goes. The choice is stored as
-## the number the backend opens it by; numbers shift when another camera is
-## unplugged, so during a run the name counts.
+## the number the backend opens it by and as its name, which counts: numbers
+## shift when another camera is unplugged.
 ##
 ## Owned by call_card.gd.
 
@@ -10,9 +10,6 @@ extends RefCounted
 signal changed()
 
 const SettingsPanel := preload("res://scripts/ui/settings_panel.gd")
-
-## Name of the camera in use; static, so that it outlasts a call.
-static var choice := ""
 
 var _picker: OptionButton
 var _settings: SettingsPanel
@@ -42,19 +39,20 @@ func on_camera_list(cameras: Array) -> void:
 		_picker.set_item_metadata(i, int(camera.get("index", 0)))
 		_picker.set_item_tooltip(i, name)
 	_picker.selected = _find()
-	if choice.is_empty():
-		choice = _picker.get_item_text(_picker.selected)
+	if _settings.device("camera").is_empty():
+		_settings.set_device("camera", _picker.get_item_text(_picker.selected))
 	_use(_picker.selected)
 
 
 func on_selected(item: int) -> void:
-	choice = _picker.get_item_text(item)
+	_settings.set_device("camera", _picker.get_item_text(item))
 	_use(item)
 
 
-## The camera with the stored number, unless this run's one has another now;
-## the first one if neither is there.
+## The camera with the stored name (of two alike, the one with the stored
+## number), else the first one. Older settings have the number only.
 func _find() -> int:
+	var choice := _settings.device("camera")
 	var by_number := -1
 	var by_name := -1
 	for i in _picker.item_count:
@@ -62,7 +60,7 @@ func _find() -> int:
 			by_number = i
 		if by_name < 0 and _picker.get_item_text(i) == choice:
 			by_name = i
-	if by_number >= 0 and (by_name < 0
+	if by_number >= 0 and (choice.is_empty()
 			or _picker.get_item_text(by_number) == choice):
 		return by_number
 	return maxi(by_name, 0)

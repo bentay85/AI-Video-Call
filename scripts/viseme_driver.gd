@@ -27,6 +27,9 @@ enum Profile { VRM5, RPM15 }
 ## Exponential smoothing time constants for mouth opening / closing.
 @export var attack_sec: float = 0.02
 @export var release_sec: float = 0.06
+## The others let go this fast when the lips must meet: at 0.06 s they still
+## held the mouth open when the p, b or m was heard.
+@export var closing_release_sec: float = 0.02
 
 const Log := preload("res://scripts/log.gd")
 
@@ -36,6 +39,8 @@ const VISEMES_RPM15: PackedStringArray = [
 	"aa", "E", "I", "O", "U", "PP", "FF", "TH", "DD", "kk", "CH", "SS", "nn", "RR",
 ]
 const RPM_BLEND_PREFIX := "viseme_"
+## p, b, m and f, v
+const CLOSING: PackedStringArray = ["PP", "FF"]
 
 var _viseme_names: PackedStringArray
 var _spans_key: String      # segment field carrying this profile's spans
@@ -84,9 +89,13 @@ func _process(delta: float) -> void:
 	var pos: float = _tts.get_stream_position()
 	_prune_segments(pos)
 	var targets := sample_targets(_segments, pos, _viseme_names, _spans_key)
+	var release := release_sec
+	for v in CLOSING:
+		if targets.get(v, 0.0) > 0.0:
+			release = closing_release_sec
 	for v in _viseme_names:
 		var target: float = targets.get(v, 0.0)
-		var tau: float = attack_sec if target > _weights[v] else release_sec
+		var tau: float = attack_sec if target > _weights[v] else release
 		var next: float = lerpf(_weights[v], target, 1.0 - exp(-delta / tau))
 		if absf(next - _weights[v]) < 0.001 and target == 0.0 and next < 0.001:
 			next = 0.0

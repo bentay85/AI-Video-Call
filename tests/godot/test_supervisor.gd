@@ -122,7 +122,28 @@ func _check_key(args: String) -> void:
 	else:
 		OS.set_environment(name, before)
 
+## R-14: llama-server finds the CUDA of the Python packages, before any other.
+func _check_cuda_path() -> void:
+	var base := ProjectSettings.globalize_path("res://logs/run/test-cuda/")
+	var before := OS.get_environment("PATH")
+	ProcessSupervisorScript.add_cuda_to_path(base)
+	if OS.get_environment("PATH") != before:
+		_fail("without the packages the PATH must stay")
+	var bin: String = base + ProcessSupervisorScript.CUDA_DIR + "cublas/bin"
+	DirAccess.make_dir_recursive_absolute(bin)
+	ProcessSupervisorScript.add_cuda_to_path(base)
+	ProcessSupervisorScript.add_cuda_to_path(base)
+	if OS.get_environment("PATH") != bin.replace("/", "\\") + ";" + before:
+		_fail("the CUDA folder is not in front of the PATH, once: %s"
+			% OS.get_environment("PATH").left(300))
+	OS.set_environment("PATH", before)
+	var dir := bin
+	while dir.length() >= base.length() - 1:
+		DirAccess.remove_absolute(dir)
+		dir = dir.get_base_dir()
+
 func _unit_checks() -> void:
+	_check_cuda_path()
 	# path normalization used for the exe-path reap check
 	if not ProcessSupervisorScript._same_path("C:\\A\\B.exe", "c:/a/b.EXE"):
 		_fail("case/slash-insensitive path compare")

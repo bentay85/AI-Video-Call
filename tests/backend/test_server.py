@@ -69,7 +69,7 @@ def test_handler_voice_timing_reaches_session(monkeypatch):
 
     spy = SpySession()
     monkeypatch.setattr(server, "start_voice",
-                        lambda sink, cmd, engine, session=None, capture=None, stt=None, vad=None:
+                        lambda sink, cmd, engine, session=None, capture=None, stt=None, vad=None, face=None, tools=None:
                         spy)
     timing = {"type": "voice_timing", "id": "voice-1", "pcm_rx_ms": 1,
               "play_ms": 2, "output_latency_ms": 40.0}
@@ -324,7 +324,7 @@ def test_handler_voice_cancel_reaches_the_session(monkeypatch):
 
     spy = SpySession()
     monkeypatch.setattr(server, "start_voice",
-                        lambda sink, cmd, engine, session=None, capture=None, stt=None, vad=None:
+                        lambda sink, cmd, engine, session=None, capture=None, stt=None, vad=None, face=None, tools=None:
                         spy)
     ws = FakeWsMessages([
         json.dumps({"type": "voice_start"}),
@@ -920,7 +920,7 @@ def test_handler_runs_blocking_calls_off_the_event_loop(monkeypatch):
         def stop(self):
             threads["stop"] = threading.current_thread()
 
-    def fake_start(sink, cmd, engine, session=None, capture=None, stt=None, vad=None):
+    def fake_start(sink, cmd, engine, session=None, capture=None, stt=None, vad=None, face=None, tools=None):
         threads["start"] = threading.current_thread()
         return SpySession()
 

@@ -9,15 +9,22 @@ from __future__ import annotations
 
 import re
 
+from .languages import untagged
+
 # Markdown marks only: "C#", "snake_case" and "2 * 3" keep their signs.
 _MARKUP = re.compile(r"\*+(?=\S)|(?<=\S)\*+|`+|~~|^#+\s+|(?<!\w)_+|_+(?!\w)")
+
+_SUP = re.compile(r"\s*<sup>\s*(\w+)\s*</sup>", re.IGNORECASE)
+# No language tag (R-33) is as long as these.
+_HTML = re.compile(r"</?(?:math|sub|strong|b|i|u|span|code|p)>", re.IGNORECASE)
 
 
 def speakable(sentence: str) -> str:
     """`sentence` as it should be read aloud: no markdown marks, no emoji.
     "" when nothing is left to say (Kokoro raises on text without
     phonemes)."""
-    text = _MARKUP.sub("", sentence)
+    text = _HTML.sub("", _SUP.sub(r"^\1", sentence))
+    text = _MARKUP.sub("", text)
     text = "".join(ch for ch in text if ord(ch) < 0x1F000
                    and not 0x2600 <= ord(ch) < 0x27C0 and ch != "\ufe0f")
     text = " ".join(text.split())
@@ -25,9 +32,15 @@ def speakable(sentence: str) -> str:
 
 
 _ABBREV = {"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc",
-           "e.g", "i.e", "u.s", "a.m", "p.m", "no", "fig", "approx"}
-_CLOSERS = "\"')]”’"
-_TERMINALS = ".!?…"
+           "e.g", "i.e", "u.s", "a.m", "p.m", "no", "fig", "approx",
+           # Spanish, French, Italian, Portuguese
+           "sra", "srta", "ud", "uds", "mme", "mlle", "sig", "dott", "dra"}
+_CLOSERS = "\"')]”’»」』）】》"
+_TERMINALS = ".!?…।"
+# The end of words in another language (R-33): "<fr>Oui !</fr> Then"
+_CLOSING_TAG = re.compile(r"</[a-z]{2}>", re.IGNORECASE)
+# Chinese and Japanese ones: no space follows. "好。" is said with the next.
+_WIDE = "。！？"
 
 
 class SentenceSplitter:
@@ -62,15 +75,23 @@ class SentenceSplitter:
             ch = buf[i]
             if ch == "\n" and buf[:i].strip():
                 return i + 1
-            if ch in _TERMINALS:
+            if ch in _TERMINALS or ch in _WIDE:
                 j = i + 1
-                while j < len(buf) and buf[j] in _CLOSERS:
-                    j += 1
+                while j < len(buf) and (buf[j] in _CLOSERS or buf[j] == "<"):
+                    tag = _CLOSING_TAG.match(buf, j)
+                    if buf[j] == "<" and tag is None:
+                        if len(buf) - j < 5:
+                            return None   # it may become one: wait
+                        break
+                    j = tag.end() if tag else j + 1
                 if j >= len(buf):
                     break  # next char unknown yet: wait
-                if buf[j].isspace():
+                if ch in _WIDE:
+                    if buf[j] not in _WIDE and len(untagged(buf[:j])) > 2:
+                        return j
+                elif buf[j].isspace() or buf[j] == "[":   # a tag (R-33)
                     if (ch == "." and self._non_terminal(buf, i)) or \
-                            len(buf[:j].strip()) < self.min_chars:
+                            len(untagged(buf[:j]).strip()) < self.min_chars:
                         i = j
                         continue
                     return j

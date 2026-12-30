@@ -5,6 +5,7 @@ extends SceneTree
 # and the base64 read for conversation submits carrying the file bytes.
 # Run: Godot --headless --path . --script res://tests/godot/test_attachment.gd
 
+const CallOptions := preload("res://scripts/ui/call_options.gd")
 var _main: Node
 var _tts: Node
 var _png := "user://attach_test.png"
@@ -14,6 +15,7 @@ var _transcript: RichTextLabel
 var _failures: int = 0
 
 func _initialize() -> void:
+	CallOptions.camera_on = false
 	_main = load("res://scenes/chat.tscn").instantiate()
 	var sup := _main.get_node_or_null("Supervisor")
 	if sup != null:
@@ -23,7 +25,7 @@ func _initialize() -> void:
 	_tts = _main.get_node("Tts")
 	_chip = _main.get_node("UI/Root/RightPanel/AttachmentRow/AttachmentLabel")
 	_clear_btn = _main.get_node("UI/Root/RightPanel/AttachmentRow/ClearAttach")
-	_transcript = _main.get_node("UI/Root/RightPanel/Transcript")
+	_transcript = _main.get_node("UI/Root/RightPanel/Conversation/Transcript")
 	# A tiny PNG-named file on disk to drop (Godot never parses its content).
 	var fh := FileAccess.open(_png, FileAccess.WRITE)
 	fh.store_buffer(PackedByteArray([0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4]))

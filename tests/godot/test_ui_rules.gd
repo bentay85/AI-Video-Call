@@ -17,7 +17,7 @@ var _frames := 0
 # window size and the page of the settings that is open
 var _steps := [[AppWindow.MIN_SIZE, "general"], [AppWindow.MIN_SIZE, "qwen"],
 	[AppWindow.MIN_SIZE, "silero"], [Vector2i(1280, 1392), "qwen"],
-	[Vector2i(1280, 1392), "nemotron"], [Vector2i(2560, 1440), "kokoro"]]
+	[Vector2i(1280, 1392), "cohere"], [Vector2i(2560, 1440), "kokoro"]]
 
 func _initialize() -> void:
 	_main = load("res://scenes/chat.tscn").instantiate()

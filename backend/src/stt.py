@@ -1,13 +1,11 @@
-"""Speech-to-text (R-22): NVIDIA Nemotron Speech Streaming EN 0.6B, run
-in-process by NeMo-Speech.cpp through its C API (include/nemo_speech/asr.h).
+"""Speech-to-text (R-22): Cohere Transcribe 2, run in-process by
+transcribe.cpp (Python package `transcribe-cpp`, CUDA 12 build).
 
-ctypes on the released DLLs needs no extra Python package, port or process.
-The model could transcribe while the user speaks, but a whole utterance
-takes only 10-40 ms on the GPU, so it runs once, at end of speech.
+A whole utterance takes 40-150 ms on the GPU, so it runs once, at end of
+speech.
 """
 from __future__ import annotations
 
-import ctypes as C
 import logging
 import os
 import threading
@@ -16,67 +14,37 @@ from pathlib import Path
 
 import numpy as np
 
-from .paths import DEFAULT_STT_MODEL_PATH, DEFAULT_STT_RUNTIME
+from .paths import DEFAULT_STT_MODEL_PATH
 
 logger = logging.getLogger("backend.stt")
 
 SAMPLE_RATE = 16000
-CPU = -1
-_LIB = "nemo_speech_asr_c-3.dll"
+# The model rejects less than this (20 ms); no word is that short.
+MIN_SAMPLES = 320
+_BACKENDS = {"gpu": "cuda", "cpu": "cpu"}
 
 
 class SttError(RuntimeError):
     pass
 
 
-# Mirrors of the structs in asr.h. They are append-only and start with their
-# own size, so trailing fields we never set may be left out.
-class _Backend(C.Structure):
-    _fields_ = [("size", C.c_size_t), ("gpu", C.c_int32)]
+def _runtime():
+    """The transcribe_cpp module. Importing it loads its DLLs, so only when a
+    model is loaded, and after CUDA (cuda.py)."""
+    from .cuda import use_packages
+    use_packages()
+    try:
+        import transcribe_cpp
+    except Exception as exc:
+        raise SttError(f"speech-to-text runtime does not load: {exc}") from exc
+    transcribe_cpp.set_log_callback(_native_log)
+    return transcribe_cpp
 
 
-class _Model(C.Structure):
-    _fields_ = [("size", C.c_size_t), ("path", C.c_char_p),
-                ("name", C.c_char_p)]
-
-
-class _Config(C.Structure):
-    _fields_ = [("size", C.c_size_t),
-                ("backend", C.POINTER(_Backend)),
-                ("model", C.POINTER(_Model))]
-
-
-class _Options(C.Structure):
-    _fields_ = [("size", C.c_size_t),
-                ("request_id", C.c_char_p),
-                ("language_code", C.c_char_p),
-                ("interim_results", C.c_bool),
-                ("word_time_offsets", C.c_bool),
-                ("automatic_punctuation", C.c_bool)]
-
-
-def _load_library(runtime: Path):
-    folder = runtime / "bin"
-    path = folder / _LIB
-    if not path.is_file():
-        raise SttError(f"speech-to-text runtime is missing: {path}")
-    os.add_dll_directory(str(folder))
-    lib = C.CDLL(str(path))
-    handle, out = C.c_void_p, C.POINTER(C.c_void_p)
-    for name, restype, argtypes in (
-            ("create", C.c_int, [C.POINTER(_Config), out]),
-            ("destroy", None, [handle]),
-            ("recognize_f32", C.c_int,
-             [handle, C.POINTER(_Options), C.c_void_p, C.c_size_t, C.c_int32,
-              out]),
-            ("result_alternative_count", C.c_size_t, [handle]),
-            ("result_transcript", C.c_char_p, [handle, C.c_size_t]),
-            ("result_destroy", None, [handle]),
-            ("last_error", C.c_char_p, []),
-            ("version", C.c_char_p, [])):
-        fn = getattr(lib, "nemo_speech_asr_" + name)
-        fn.restype, fn.argtypes = restype, argtypes
-    return lib
+def _native_log(level: int, message: str) -> None:
+    """Its own warnings (2) and errors (3), not what it says about loading."""
+    if level in (2, 3) and message.strip():
+        logger.warning("transcribe.cpp: %s", message.strip())
 
 
 class SpeechToText:
@@ -84,17 +52,15 @@ class SpeechToText:
     `device` is "gpu" or "cpu"; the environment variable STT_DEVICE wins."""
 
     def __init__(self, model_path: Path | str = DEFAULT_STT_MODEL_PATH,
-                 runtime: Path | str = DEFAULT_STT_RUNTIME,
-                 device: str = "gpu", punctuation: bool = True) -> None:
+                 device: str = "gpu") -> None:
         model_path = Path(model_path)
         if not model_path.is_file():
             raise SttError(f"speech-to-text model is missing: {model_path}")
         self._model_path = model_path
-        self._lib = _load_library(Path(runtime))
+        self._lib = _runtime()
         self._lock = threading.Lock()
-        self.punctuation = punctuation
         self._wanted = self._pick(device)
-        self._handle, self.device = self._open(self._wanted)
+        self._model, self._session, self.device = self._open(self._wanted)
 
     @staticmethod
     def _pick(device: str) -> str:
@@ -106,93 +72,86 @@ class SpeechToText:
         """On the CPU although the GPU was asked for."""
         return self.device == "cpu" and self._wanted != "cpu"
 
-    def configure(self, device: str = "gpu", punctuation: bool = True) -> None:
+    def configure(self, device: str = "gpu") -> None:
         """Change how it runs (R-32). Another device loads the model again;
         the old one goes on working until that is done, and stays when it
         fails. Call it from one thread at a time."""
-        self.punctuation = punctuation
         wanted = self._pick(device)
         if wanted == self._wanted:
             return
-        self._wanted = wanted
-        handle, got = self._open(wanted)
+        model, session, got = self._open(wanted)
         with self._lock:
-            old, self._handle = self._handle, handle
-            self.device = got
-            if not old:   # closed meanwhile
-                old, self._handle = handle, old
-            self._call("destroy", old)
+            if self._model is None:   # closed meanwhile
+                model.close()
+                return
+            old, self._model, self._session = self._model, model, session
+            self._wanted, self.device = wanted, got
+            old.close()   # its session with it
 
     def _open(self, wanted: str) -> tuple:
-        """Load the model -> (handle, "gpu" or "cpu"), warmed up."""
+        """Load the model -> (model, session, "gpu" or "cpu"), warmed up."""
         t0 = time.perf_counter()
-        for gpu in ([CPU] if wanted == "cpu" else [0, CPU]):
-            handle, error = self._create(gpu)
-            if not error:
+        for device in (["cpu"] if wanted == "cpu" else ["gpu", "cpu"]):
+            try:
+                model, session = self._create(device)
                 break
-            logger.warning("speech-to-text failed to load on %s: %s",
-                           "the CPU" if gpu == CPU else "the GPU", error)
+            except Exception as exc:
+                logger.warning("speech-to-text failed to load on the %s: %s",
+                               device.upper(), exc)
+                error = exc
         else:
-            raise SttError(f"speech-to-text failed to load: {error}")
-        device = "cpu" if gpu == CPU else "gpu"
-        # The first run compiles kernels; do not let the first turn pay.
-        self._recognize(handle, np.zeros(SAMPLE_RATE, np.float32))
-        logger.info("speech-to-text ready in %.1fs on the %s (%s, %s)",
-                    time.perf_counter() - t0, device.upper(),
-                    self._model_path.name, self._call("version").decode())
-        if gpu == CPU and wanted != "cpu":
-            logger.warning("speech-to-text runs on the CPU: replies to "
-                           "speech start later")
-        return handle, device
+            raise SttError(
+                f"speech-to-text failed to load: {error}") from error
+        logger.info("speech-to-text ready in %.1fs on the %s (%s, "
+                    "transcribe.cpp %s, %s)", time.perf_counter() - t0,
+                    device.upper(), self._model_path.name,
+                    self._lib.native_version(), model.backend)
+        if device == "cpu":
+            logger.warning("speech-to-text runs on the CPU: a spoken turn "
+                           "waits about 2.5 s for every second of speech")
+        return model, session, device
 
-    def _call(self, name: str, *args):
-        return getattr(self._lib, "nemo_speech_asr_" + name)(*args)
+    def _create(self, device: str) -> tuple:
+        model = self._lib.Model(self._model_path, backend=_BACKENDS[device])
+        try:
+            session = model.session()
+            # The first run of each length compiles kernels; do not let the
+            # first turns pay. On the CPU there is nothing to compile.
+            for seconds in ((1, 3, 5) if device == "gpu" else ()):
+                self._recognize(session,
+                                np.zeros(seconds * SAMPLE_RATE, np.float32))
+        except BaseException:
+            model.close()
+            raise
+        return model, session
 
-    def _error(self) -> str:
-        return (self._call("last_error") or b"unknown error").decode(
-            "utf-8", "replace")
-
-    def _create(self, gpu: int) -> tuple:
-        """Load on `gpu` (CPU = -1) -> (handle, error); "" on success."""
-        backend = _Backend(C.sizeof(_Backend), gpu)
-        model = _Model(C.sizeof(_Model),
-                       str(self._model_path).encode("utf-8"), None)
-        handle = C.c_void_p()
-        config = _Config(C.sizeof(_Config), C.pointer(backend),
-                         C.pointer(model))
-        status = self._call("create", C.byref(config), C.byref(handle))
-        return handle, "" if status == 0 else self._error()
-
-    def transcribe(self, audio: np.ndarray) -> str:
-        """16 kHz mono float32 -> text, with punctuation and capitals unless
-        switched off; "" when no words were heard."""
+    def transcribe(self, audio: np.ndarray,
+                   language: str | None = None) -> str:
+        """16 kHz mono float32 -> text with punctuation and capitals; "" when
+        no words were heard. The model detects the language (R-33), but on a
+        short "yes" it may pick a wrong one, unless it is told `language`."""
         with self._lock:
-            if not self._handle:
+            if self._model is None:
                 raise SttError("speech-to-text is closed")
-            return self._recognize(self._handle, audio)
+            return self._recognize(self._session, audio, language)
 
-    def _recognize(self, handle, audio: np.ndarray) -> str:
+    def _recognize(self, session, audio: np.ndarray,
+                   language: str | None = None) -> str:
         samples = np.ascontiguousarray(audio, dtype=np.float32)
-        options = _Options(size=C.sizeof(_Options),
-                           automatic_punctuation=self.punctuation)
-        result = C.c_void_p()
-        status = self._call("recognize_f32", handle,
-                            C.byref(options), samples.ctypes.data,
-                            samples.size, SAMPLE_RATE, C.byref(result))
-        if status != 0:
-            raise SttError(f"speech-to-text failed: {self._error()}")
-        if not result:
+        if samples.size < MIN_SAMPLES:
             return ""
         try:
-            if not self._call("result_alternative_count", result):
-                return ""
-            text = self._call("result_transcript", result, 0) or b""
-            return text.decode("utf-8", "replace").strip()
-        finally:
-            self._call("result_destroy", result)
+            return session.run(samples, language=language,
+                               timestamps="none").text.strip()
+        except self._lib.OutputTruncated as exc:
+            # It got stuck repeating itself: what it wrote until then
+            logger.warning("speech-to-text stopped early: %s", exc)
+            return exc.partial_result.text.strip()
+        except Exception as exc:
+            raise SttError(f"speech-to-text failed: {exc}") from exc
 
     def close(self) -> None:
         with self._lock:
-            if self._handle:
-                self._call("destroy", self._handle)
-                self._handle = C.c_void_p()
+            model, self._model, self._session = self._model, None, None
+            if model is not None:
+                model.close()

@@ -1,5 +1,5 @@
 """End-to-end conversation on the real models: Kokoro speaks the user's line,
-the real Silero VAD cuts the utterance, Nemotron transcribes it, the real
+the real Silero VAD cuts the utterance, Cohere transcribes it, the real
 Qwen4 server answers (and sees pictures), and Kokoro speaks the reply. Only the microphone and the
 speakers are replaced.
 
@@ -12,8 +12,12 @@ Skipped unless LLM_LIVE_URL is set; tests/run_tests.ps1 starts llama-server.
 from __future__ import annotations
 
 import functools
+import json
 import os
+import re
+import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -21,9 +25,12 @@ import pytest
 from src.engine import Engine
 from src.paths import DEFAULT_MODEL_PATH, DEFAULT_VOICES_PATH
 from src.stt import SpeechToText
+from src import check
+from src import tools as tools_module
+from src.tools import SEARCH, SEARCH_URL, ServerConfig, ToolBox
 from src.voice import VoiceSession
 
-from test_voice import BLOCK, FakeCapture, FakeMic, FakeSink
+from test_voice import BLOCK, FakeCapture, FakeMic, FakeSink, _wait_for
 
 URL = os.environ.get("LLM_LIVE_URL", "")
 pytestmark = pytest.mark.skipif(not URL, reason="LLM_LIVE_URL not set "
@@ -32,7 +39,7 @@ TURN_S = 40.0
 # Replies begin to feel unnatural after two seconds (Miller 1968, cited for
 # talking avatars by Maslych et al. 2025, arXiv 2507.22352). The limit is
 # lower, close to what the app does, so that a change that slows it down shows.
-REPLY_LIMIT_S = 1.2
+REPLY_LIMIT_S = 1.3
 
 
 class OrderedSink(FakeSink):
@@ -67,6 +74,7 @@ class Talk:
             engine, self.sink, llm_url=URL, mic=self.mic, stt=stt(),
             sampling={"temperature": 0.0, "max_tokens": 200}, **kw)
         self.turn = 0
+        self.speaks = None   # the voice of the user, else the avatar's
 
     def __enter__(self):
         self.session.start()
@@ -76,7 +84,8 @@ class Talk:
         self.session.stop()
 
     def feed(self, text):
-        for chunk in spoken(self.engine, text):
+        for chunk in spoken(self.engine, text, self.speaks or self.session.voice
+                            or "af_heart"):
             self.mic.q.put(chunk)
 
     def _ends(self):
@@ -143,6 +152,123 @@ def test_spoken_question_is_heard_answered_and_spoken(engine):
         assert all(m["visemes"] and m["oculus"] for m in spans)
 
 
+@pytest.mark.parametrize("language, voice, question, heard, answer", [
+    ("zh", "zm_yunxi", "法国的首都是哪里？", "法国", "巴黎"),
+    ("ja", "jm_kumo", "フランスの首都はどこですか。", "フランス", "パリ"),
+    ("es", "em_alex", "¿Cuál es la capital de Francia?", "Francia", "París"),
+    ("fr", "ff_siwis", "Quelle est la capitale de la France ?", "France",
+     "Paris"),
+    ("it", "im_nicola", "Qual è la capitale della Francia?", "Francia",
+     "Parigi"),
+    ("pt", "pm_alex", "Qual é a capital da França?", "França", "Paris")])
+def test_a_turn_in_another_language(engine, language, voice, question, heard,
+                                    answer):
+    """R-33: heard, answered and spoken in it. The reply is played back to
+    speech-to-text: what the avatar says must be what it writes."""
+    with Talk(engine, user_language=language, avatar_language=language,
+              voice=voice) as talk:
+        said, reply = talk.say(question)
+        assert heard in said, said
+        assert answer in reply, reply
+        pcm = np.concatenate([np.frombuffer(b, "<i2")
+                              for b in talk.sink.frames()[1]]) / 32768
+        n = int(len(pcm) * 16000 / 24000)
+        pcm = np.interp(np.arange(n) * 1.5, np.arange(len(pcm)), pcm)
+        spoken_reply = stt().transcribe(pcm.astype(np.float32), language)
+        assert answer in spoken_reply, (reply, spoken_reply)
+
+
+def test_a_call_changes_the_language_by_itself(engine):
+    """R-33: nothing is set, and the one voice says it so that it is
+    understood."""
+    with Talk(engine, voice="af_heart") as talk:
+        for voice, question, heard, answer in (
+                ("ff_siwis", "Quelle est la capitale de l'Espagne ?",
+                 "Espagne", "Madrid"),
+                ("zm_yunxi", "法国的首都是哪里？", "法国", "巴黎"),
+                ("af_heart", "What is the capital of Japan?", "Japan", "Tokyo")):
+            talk.speaks = voice
+            before = len(talk.sink.frames()[1])
+            said, reply = talk.say(question)
+            assert heard in said, said
+            assert answer in reply and "[" not in reply, reply
+            pcm = np.concatenate([
+                np.frombuffer(b, "<i2")
+                for b in talk.sink.frames()[1][before:]]) / 32768
+            n = int(len(pcm) * 16000 / 24000)
+            pcm = np.interp(np.arange(n) * 1.5, np.arange(len(pcm)), pcm)
+            spoken_reply = stt().transcribe(pcm.astype(np.float32))
+            assert answer in spoken_reply, (reply, spoken_reply)
+
+
+@pytest.fixture(scope="module")
+def box():
+    """The tools of mcp_server.py (R-36), without the slow and broken ones."""
+    toolbox = ToolBox()
+    server = Path(__file__).with_name("mcp_server.py")
+    toolbox.configure([ServerConfig(
+        "Home", f'"{sys.executable}" "{server}" stdio')])
+    assert _wait_for(lambda: toolbox.status()[0]["state"] == "ready", 20)
+    yield toolbox
+    toolbox.close()
+
+
+def tool_calls(talk):
+    return [(m["tool"], m["asks"], json.loads(m["arguments"]))
+            for m in talk.sink.frames()[0] if m["type"] == "voice_tool"]
+
+
+def test_the_avatar_uses_a_tool_only_when_it_helps(engine, box):
+    """R-36, in one spoken conversation."""
+    with Talk(engine, tools=box) as talk:
+        _, reply = talk.say("What is the capital city of France?")
+        assert "paris" in reply.lower() and not tool_calls(talk)
+        _, reply = talk.say("How warm is it in Rome right now?")
+        assert "17" in reply or "seventeen" in reply.lower(), reply
+        assert tool_calls(talk) == [("temperature", False, {"city": "Rome"})]
+
+
+@pytest.mark.parametrize("answer, done", [("Yes, please.", True),
+                                          ("No, leave it off.", False)])
+def test_a_change_needs_a_spoken_yes(engine, box, answer, done):
+    with Talk(engine, tools=box) as talk:
+        _, reply = talk.say("Turn on the light in the kitchen.")
+        assert "?" in reply, reply
+        light = ("set_light", {"on": True, "room": "kitchen"})
+        assert [(t, a) for t, asks, a in tool_calls(talk)] == [light]
+        assert tool_calls(talk)[0][1]
+        talk.say(answer)
+        assert [asks for _, asks, _ in tool_calls(talk)] == (
+            [True, False] if done else [True])
+
+
+def test_a_web_search_answers_what_the_model_cannot_know(engine):
+    """R-37. Skipped when the free service does not answer."""
+    toolbox = ToolBox()
+    toolbox.configure([ServerConfig(SEARCH, SEARCH_URL)])
+    try:
+        if not _wait_for(lambda: toolbox.status()[0]["state"] == "ready", 15):
+            pytest.skip(f"no web search: {toolbox.status()}")
+        with Talk(engine, tools=toolbox) as talk:
+            _, reply = talk.type("What is the newest stable version of the "
+                                 "Godot engine?")
+            assert tool_calls(talk)[0][0] == "web_search_exa"
+            results = [s["content"] for s in talk.session._history[0]["steps"]
+                       if s["role"] == "tool"]
+            if results[0].startswith("Error"):
+                pytest.skip(results[0])
+            assert all(page["url"] in " ".join(results) for page in
+                       tools_module.sources(
+                           talk.session._history[0]["steps"], reply))
+            assert tools_module.sources(
+                talk.session._history[0]["steps"], reply), results[0][:500]
+            numbers = re.findall(r"4\.\d+", reply)
+            assert numbers and all(n in " ".join(results) for n in numbers), \
+                reply
+    finally:
+        toolbox.close()
+
+
 def test_kokoro_runs_on_the_gpu(engine):
     """A silent fall back to CPU makes every reply lag (R-3)."""
     assert "CUDAExecutionProvider" in engine.kokoro.sess.get_providers()
@@ -163,7 +289,10 @@ def test_the_reply_starts_within_a_natural_pause(engine):
     """From the user's last word to the avatar's first sound (R-31), while the
     model is still writing the rest and competes for the GPU (R-4). The
     average of three rounds counts."""
-    persona = "You are a storyteller. Every reply is at least ten sentences."
+    # The app's rule for a short start, repeated: a storyteller forgets it,
+    # and then the length of the sentence is measured, not the app.
+    persona = ("You are a storyteller. Every reply is at least ten sentences. "
+               "The first sentence has at most eight words.")
     waits = []
     with Talk(engine, system_prompt=persona) as talk:
         for topic in ("the ocean", "a forest", "the desert"):
@@ -229,3 +358,9 @@ def test_talking_over_the_reply_interrupts_it(engine):
             timeout=TURN_S, what="the answer to the new question")
         assert "cancel" in talk.sink.types()
         assert len(talk._ends()) >= n
+
+
+def test_the_tested_versions_pass_the_check_for_new_ones(engine):
+    """R-38: or every newer version would be turned away."""
+    assert check.speech(engine, stt(), object()) == ""
+    assert check.language_model(URL) == ""

@@ -1,17 +1,32 @@
 [project]
 name = "backend"
-version = "0.1.0"
+version = "1.1.0"
 description = "Local backend of the talking-avatar app: speech in and out, camera and screen, the conversation with the LLM, over one WebSocket"
-requires-python = ">=3.12"
+requires-python = "==3.12.*"   # misaki has no build for 3.13
 dependencies = [
+    "callable-lipsync==0.9.0",
+    "cn2an==0.5.24",
     "cv2-enumerate-cameras>=1.4.0",
+    "jieba==0.42.1",
     "kokoro-onnx>=0.6.1",
+    "mcp==2.4.1",
+    "misaki==0.9.4",
     "mss>=10.2.0",
-    "onnxruntime-gpu>=1.20.1",
+    "nvidia-cublas-cu12>=12.8,<13",
+    "onnxruntime-gpu[cuda,cudnn]==1.26.0",
     "opencv-python>=5.1.0.95",
     "pillow>=13.0.0",
+    "pyaudiowpatch==0.2.12.9",
+    "pyopenjtalk-plus==0.4.1.post11",
+    "pypinyin==0.56.0",
+    "pypinyin-dict==0.9.0",
+    "ordered-set==4.1.0",
+    "pywebrtc-audio==0.2.0",
     "sounddevice>=0.5.6",
+    "transcribe-cpp==0.6.0",
+    "transcribe-cpp-native-cu12==0.6.0",
     "websockets>=17.4",
+    "tzdata>=2026.6",
 ]
 
 [dependency-groups]
@@ -22,12 +37,23 @@ dev = [
 # kokoro-onnx's [gpu] extra is dead on Windows x64: its marker tests
 # platform_machine == 'x86_64', but pip/uv report 'AMD64'. We depend on
 # onnxruntime-gpu directly; it also ships the CPU provider (R-3 fallback).
+# 1.26 is the last version for CUDA 12, which every part of the app runs on.
 # The plain onnxruntime wheel that kokoro-onnx asks for must stay out: both
 # wheels install into the same folder, the last one wins, and when that was
 # the plain one the backend ran on the CPU with no error. The impossible
 # marker below drops it from the resolution.
 [tool.uv]
-override-dependencies = ["onnxruntime; sys_platform == 'never'"]
+# transcribe-cpp asks for its Vulkan build; the CUDA one below replaces it.
+override-dependencies = [
+    "onnxruntime; sys_platform == 'never'",
+    "transcribe-cpp-native; sys_platform == 'never'",
+]
+# The packages for CUDA 12 exist for Windows in just one build.
+environments = ["sys_platform == 'win32'"]
+
+# On PyPI this name is an empty placeholder; the builds are on GitHub.
+[tool.uv.sources]
+transcribe-cpp-native-cu12 = { url = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe_cpp_native_cu12-0.6.0-py3-none-win_amd64.whl" }
 
 [project.scripts]
 backend = "src:main"

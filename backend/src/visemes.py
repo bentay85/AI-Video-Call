@@ -63,7 +63,9 @@ VISEME_BY_PHONEME: dict[str, str] = {
     " ": SILENCE, ",": SILENCE, ".": SILENCE, ";": SILENCE, ":": SILENCE,
     "?": SILENCE, "!": SILENCE, '"': SILENCE, "(": SILENCE, ")": SILENCE,
     "—": SILENCE, "“": SILENCE, "”": SILENCE, "…": SILENCE,
-    "→": SILENCE, "↓": SILENCE, "↗": SILENCE, "↘": SILENCE, "-": SILENCE,
+    "-": SILENCE,
+    # the tone of the Chinese syllable before it: the mouth stays as it is
+    "→": EXTEND_PREV, "↓": EXTEND_PREV, "↗": EXTEND_PREV, "↘": EXTEND_PREV,
 }
 
 # Ready Player Me / Oculus 15-viseme set. The RPM GLBs carry exactly these
@@ -119,7 +121,9 @@ OCULUS_VISEME_BY_PHONEME: dict[str, str] = {
     " ": SILENCE, ",": SILENCE, ".": SILENCE, ";": SILENCE, ":": SILENCE,
     "?": SILENCE, "!": SILENCE, '"': SILENCE, "(": SILENCE, ")": SILENCE,
     "—": SILENCE, "“": SILENCE, "”": SILENCE, "…": SILENCE,
-    "→": SILENCE, "↓": SILENCE, "↗": SILENCE, "↘": SILENCE, "-": SILENCE,
+    "-": SILENCE,
+    # the tone of the Chinese syllable before it: the mouth stays as it is
+    "→": EXTEND_PREV, "↓": EXTEND_PREV, "↗": EXTEND_PREV, "↘": EXTEND_PREV,
 }
 
 
