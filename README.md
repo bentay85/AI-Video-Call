@@ -19,6 +19,8 @@
 
 <img src="docs/images/call.png" width="900" alt="A call: the avatar answers a question, with the transcript beside it">
 
+https://github.com/user-attachments/assets/889b3ee0-7e81-4bd1-9433-8076e084f32e
+
 </div>
 
 ## Features
