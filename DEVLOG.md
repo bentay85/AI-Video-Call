@@ -1054,6 +1054,21 @@ web pages and llama-server needs a key that is new at every start.
         for it. The tested model stays required, as the way back.
       - No scripts of a model are ever run, only GGUF files are read.
 
+## Open issues
+Known problems that are still to be fixed.
+
+- [ ] A made-up temperature instead of the tool's (R-36). Asked "How warm is it
+      in Rome right now?", with a tool that says 17 degrees, the avatar answers
+      "It's 12 degrees in Rome right now."
+      - Seen on 2026-12-31 in the full suite and in 6 of 8 repeats, always with
+        the same 12 degrees:
+        `test_the_avatar_uses_a_tool_only_when_it_helps` in
+        `tests/backend/test_voice_live.py`. Most full runs fail until it is
+        fixed.
+      - Cause not known yet. To check first: whether the tool is called at all.
+        The answer does not begin with a promise to look something up, so the
+        check for those would not catch it.
+
 ## Development
 
 How the project is worked on, also by AI agents, is in [`CLAUDE.md`](CLAUDE.md).
