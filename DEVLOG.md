@@ -1110,7 +1110,8 @@ powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
 This runs the backend tests (with the real models on the GPU), every headless
 Godot test, the live backend and llama-server tests, and the whole app holding a
 conversation: one PASS/FAIL line each, with the full output in `logs/test/`. The
-last line says whether it was the full suite. `-NoLive` skips the live tests,
+last line says whether it was the full suite. Groups that load models run one at a
+time, so that the PC stays usable. `-NoLive` skips the live tests,
 `-NoWindow` the one that opens the app briefly, `-Only <name>` runs a subset and
 `-List` shows what would run. Live tests are skipped while the app is running,
 because they need ports 8765 and 8080.

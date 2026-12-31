@@ -28,38 +28,17 @@ def no_forced_provider(monkeypatch):
     monkeypatch.delenv("ONNX_PROVIDER", raising=False)
 
 
-def test_tensorrt_excluded_from_default_order(monkeypatch):
-    monkeypatch.setattr(rt, "get_available_providers", lambda: [TRT, CUDA, CPU])
-    assert Engine._resolve_providers() == [CUDA, CPU]
-
-
-def test_default_order_without_tensorrt_build(monkeypatch):
-    monkeypatch.setattr(rt, "get_available_providers", lambda: [CUDA, CPU])
-    assert Engine._resolve_providers() == [CUDA, CPU]
-
-
-def test_cpu_only_build(monkeypatch):
-    monkeypatch.setattr(rt, "get_available_providers", lambda: [CPU])
-    assert Engine._resolve_providers() == [CPU]
-
-
-def test_forced_provider_pinned_first_with_degradation_chain(monkeypatch):
-    monkeypatch.setenv("ONNX_PROVIDER", TRT)
-    monkeypatch.setattr(rt, "get_available_providers", lambda: [TRT, CUDA, CPU])
-    assert Engine._resolve_providers() == [TRT, CUDA, CPU]
-
-
-def test_forced_cpu_is_strict(monkeypatch):
-    """CPU pin (used by the agent test runs) must not append CUDA."""
-    monkeypatch.setenv("ONNX_PROVIDER", CPU)
-    monkeypatch.setattr(rt, "get_available_providers", lambda: [TRT, CUDA, CPU])
-    assert Engine._resolve_providers() == [CPU]
-
-
-def test_forced_unavailable_provider_falls_back_to_cpu(monkeypatch):
-    monkeypatch.setenv("ONNX_PROVIDER", "OpenVINOExecutionProvider")
-    monkeypatch.setattr(rt, "get_available_providers", lambda: [CPU])
-    assert Engine._resolve_providers() == [CPU]
+@pytest.mark.parametrize("forced, available, order", [
+    (None, [TRT, CUDA, CPU], [CUDA, CPU]),   # TensorRT only when asked for
+    (None, [CPU], [CPU]),
+    (TRT, [TRT, CUDA, CPU], [TRT, CUDA, CPU]),
+    (CPU, [TRT, CUDA, CPU], [CPU]),          # strict: no CUDA behind it
+    ("OpenVINOExecutionProvider", [CPU], [CPU])])
+def test_order_of_the_providers(monkeypatch, forced, available, order):
+    if forced:
+        monkeypatch.setenv("ONNX_PROVIDER", forced)
+    monkeypatch.setattr(rt, "get_available_providers", lambda: available)
+    assert Engine._resolve_providers() == order
 
 
 class _FakeSession:

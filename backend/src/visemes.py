@@ -127,16 +127,6 @@ OCULUS_VISEME_BY_PHONEME: dict[str, str] = {
 }
 
 
-def phoneme_viseme(phoneme: str) -> str | None:
-    """Viseme for one phoneme char; None means 'fold into neighbours'."""
-    return VISEME_BY_PHONEME.get(phoneme)
-
-
-def phoneme_viseme_oculus(phoneme: str) -> str | None:
-    """RPM/Oculus-15 viseme for one phoneme char."""
-    return OCULUS_VISEME_BY_PHONEME.get(phoneme)
-
-
 def visemes_from_timings(
     timings: Sequence[Any],  # objects with .phoneme/.start/.end (kokoro_onnx.Timing)
     mapping: dict[str, str] = VISEME_BY_PHONEME,

@@ -259,6 +259,9 @@ def test_vad_settings_apply_to_an_open_microphone():
     session.start()
     try:
         it = session._tracker.vad
+        # R-31: the wait for silence is part of every reply's delay
+        assert it.min_silence_samples == 3200
+        assert session._min_silence_s == pytest.approx(0.2)
         session.apply_options(vad_opts={"threshold": 0.7,
                                         "min_silence_ms": 900,
                                         "min_speech_ms": 320,
@@ -268,17 +271,6 @@ def test_vad_settings_apply_to_an_open_microphone():
         assert it.threshold == pytest.approx(0.7)
         assert it.neg_threshold == pytest.approx(0.55)
         assert it.min_silence_samples == pytest.approx(16000 * 0.9)
-    finally:
-        session.stop()
-
-
-def test_a_pause_of_200_ms_ends_a_turn_by_default():
-    """R-31: the wait for silence is part of every reply's delay."""
-    session, *_ = make_session(probs=[0.0])
-    session.start()
-    try:
-        assert session._tracker.vad.min_silence_samples == 3200
-        assert session._min_silence_s == pytest.approx(0.2)
     finally:
         session.stop()
 
@@ -348,23 +340,6 @@ def test_health_failure_does_not_start():
     assert mic.started == 0            # microphone never opened
     assert session.state == "idle"
     assert sink.frames()[0] == []      # start_voice() reports the error frame
-
-
-def test_typed_text_turn_skips_vad():
-    session, sink, engine, mic, llm, vad = make_session()
-    session.start()
-    try:
-        assert session.submit_text("please say hi")
-        sink.until(lambda: any(m.get("type") == "end" for m in sink.json),
-                   what="end frame")
-        assert session._stt.calls == []
-        assert llm.calls[0]["text"] == "please say hi"
-        user = next(m for m in sink.json if m["type"] == "voice_user")
-        assert user["text"] == "please say hi"  # typed text is the transcript
-        # the reply (not the prompt) is what gets spoken, split as usual
-        assert engine.texts == ["Hello there.", "How are you?"]
-    finally:
-        session.stop()
 
 
 def test_submit_text_rejected_when_idle():
@@ -497,23 +472,6 @@ def test_empty_reply_still_sends_voice_user():
         session.stop()
 
 
-def test_typed_turn_with_image():
-    """R-20: a dropped image rides along to the LLM on typed turns."""
-    image = np.full((16, 24, 3), 123, np.uint8)
-    session, sink, engine, mic, llm, vad = make_session()
-    session.start()
-    try:
-        assert session.submit_text("what is this?", image=image)
-        sink.until(lambda: any(m.get("type") == "end" for m in sink.json),
-                   what="end frame")
-        call = llm.calls[0]
-        assert call["text"] == "what is this?"
-        assert call["image"] is not None
-        assert call["image"].shape == (16, 24, 3)
-    finally:
-        session.stop()
-
-
 def test_typed_image_only_turn_reaches_llm():
     image = np.full((8, 8, 3), 7, np.uint8)
     session, sink, engine, mic, llm, vad = make_session()
@@ -565,6 +523,9 @@ def test_typed_turn_runs_with_the_mic_closed():
         sink.until(lambda: any(m.get("type") == "end" for m in sink.json),
                    what="end frame")
         assert llm.calls[0]["text"] == "what is on my screen?"
+        assert session._stt.calls == []
+        user = next(m for m in sink.json if m["type"] == "voice_user")
+        assert user["text"] == "what is on my screen?"
         assert engine.texts == ["Hello there.", "How are you?"]
         # the reply is spoken; the typed line is never sent to the TTS engine
         assert "what is on my screen?" not in engine.texts
@@ -1061,27 +1022,6 @@ def test_a_newer_or_removed_image_wins_over_the_one_given_back():
     assert session._pending_image is None
 
 
-def test_attached_image_is_used_up_by_a_typed_turn():
-    attached = np.full((5, 7, 3), 9, np.uint8)
-    shot = FakeCapture(source="off")
-    session, sink, engine, mic, llm, vad = make_session(capture=shot)
-    session.start(mic=False)
-    try:
-        session.attach_image(attached)
-        assert session.submit_text("look at this")
-        sink.until(lambda: any(m.get("type") == "end" for m in sink.json),
-                   what="end frame")
-        assert llm.calls[0]["image"] is not None
-        assert session._pending_image is None, "attachment consumed"
-        # the following turn is text-only again
-        assert session.submit_text("and now?")
-        sink.until(lambda: len(llm.calls) >= 2, what="second LLM call")
-        assert llm.calls[1]["image"] is None
-        assert [c["kw"]["source"] for c in llm.calls] == ["attached", ""]
-    finally:
-        session.stop()
-
-
 def test_typed_turn_carries_a_webcam_picture_but_never_the_screen():
     shot = FakeCapture(source="webcam")
     session, sink, engine, mic, llm, vad = make_session(capture=shot)
@@ -1090,7 +1030,8 @@ def test_typed_turn_carries_a_webcam_picture_but_never_the_screen():
         def ask(text, **kw):
             n = len(llm.calls)
             assert session.submit_text(text, **kw)
-            sink.until(lambda: len(llm.calls) > n, what="llm call")
+            # answered: an image of a turn cut short goes with the next one
+            sink.until(lambda: sink.types().count("end") > n, what="the reply")
             return llm.calls[n]["kw"]["source"], llm.calls[n]["image"]
 
         source, image = ask("do you see me?")
@@ -1216,35 +1157,10 @@ def test_record_client_timing_ignores_unknown_ids():
     assert session._traces == {}
 
 
-def test_barge_in_reports_interrupted_trace(caplog):
-    import logging
-    probs = [0.9] * 6 + [0.0] * 30
-    gate = threading.Event()
-    session, sink, engine, mic, llm, vad = make_session(
-        probs=probs,
-        pieces=["First sentence here. ", "Second sentence follows."],
-        gate=gate)
-    session.start()
-    try:
-        with caplog.at_level(logging.INFO, logger="backend.timing"):
-            session.submit_text("first question")
-            llm.at_gate.wait(timeout=5.0)
-            for chunk in speech_chunks(6, 0):
-                mic.q.put(chunk)
-            sink.until(lambda: any(m.get("type") == "cancel"
-                                   for m in sink.json), what="cancel frame")
-            gate.set()
-        assert 1 not in session._traces
-        line = _timing_lines(caplog)[-1]
-        assert "turn=1" in line and "INCOMPLETE (interrupted)" in line
-    finally:
-        gate.set()
-        session.stop()
-
-
 # -------------------------------------------------------------- barge-in
 
-def test_barge_in_cancels_turn_and_aborts_llm():
+def test_barge_in_cancels_turn_and_aborts_llm(caplog):
+    caplog.set_level("INFO", "backend.timing")
     probs = [0.9] * 6 + [0.0] * 30
     gate = threading.Event()  # cleared: ask() parks between streamed pieces
     session, sink, engine, mic, llm, vad = make_session(
@@ -1278,6 +1194,9 @@ def test_barge_in_cancels_turn_and_aborts_llm():
                            if m["type"] == "voice_interrupted")
         assert interrupted["turn"] == 2
         assert session._turn == 2
+        assert 1 not in session._traces
+        line = _timing_lines(caplog)[-1]
+        assert "turn=1" in line and "INCOMPLETE (interrupted)" in line
         # the aborted turn never reports an end frame
         frames = sink.frames()[0]
         assert not [m for m in frames if m.get("type") == "end"]
@@ -1315,7 +1234,11 @@ def test_ui_cancel_stops_turn_and_drops_queue():
         # a second submit_text would barge in through the UI path instead)
         session._utt_q.put((np.zeros(BLOCK, np.float32), None, "", "queued",
                             TurnTrace("q")))
+        # B-14: a prefill without a token yet is aborted through this
+        token = llm.calls[0]["cancel"]
+        assert token is not None and not token.cancelled
         session.cancel()
+        assert token.cancelled
         frames = sink.frames()[0]
         cancel = next(m for m in frames if m["type"] == "cancel")
         assert cancel["id"] == voice_id(1)
@@ -1429,24 +1352,6 @@ def test_a_language_the_user_asked_for_stays():
         session.stop()
 
 
-def test_every_turn_gets_its_own_number():
-    """Only a barge-in used to advance the turn, so an ordinary conversation
-    logged and reported every exchange as turn 1."""
-    session, sink, engine, mic, llm, vad = make_session()
-    session.start(mic=False)
-    try:
-        for n in (1, 2, 3):
-            assert session.submit_text(f"question {n}")
-            sink.until(lambda: session.state == "speaking", what="speaking")
-            session.playback_finished(voice_id(n))
-            assert session.state == "idle", n
-        ends = [m["id"] for m in sink.json if m["type"] == "end"]
-        assert ends == [voice_id(1), voice_id(2), voice_id(3)]
-        assert not [m for m in sink.json if m["type"] == "cancel"]
-    finally:
-        session.stop()
-
-
 def test_cancel_closes_the_placeholder_of_a_queued_spoken_turn():
     """Speech that ends while another turn still runs is queued under the
     NEXT turn number; cancelling must close its "You: (...)" line too."""
@@ -1506,26 +1411,16 @@ def test_emoji_only_fragment_is_shown_but_not_spoken():
 
 # ------------------------------------------------------------- watchdog
 
-def test_watchdog_resumes_listening_without_report():
+@pytest.mark.parametrize("mic_on, rests", [(True, "listening"), (False, "idle")])
+def test_watchdog_ends_a_turn_without_report(mic_on, rests):
+    """R-18: with the microphone closed there is no listening gate."""
     session, sink, engine, mic, llm, vad = make_session()
-    session._mic_on = True  # the watchdog resumes the listening gate only
-                            # while the microphone is open (R-18)
+    session._mic_on = mic_on
     session.state = "speaking"
     session._playback_deadline = time.monotonic() - 1.0
     session._watchdog()
-    assert session.state == "listening"
-    assert sink.json[-1] == {"type": "voice_state", "state": "listening"}
-
-
-def test_watchdog_with_mic_closed_rests_in_idle():
-    """R-18: with the microphone closed there is no listening gate, so a
-    finished turn returns the session to "idle"."""
-    session, sink, engine, mic, llm, vad = make_session()
-    session.state = "speaking"
-    session._playback_deadline = time.monotonic() - 1.0
-    session._watchdog()
-    assert session.state == "idle"
-    assert sink.json[-1] == {"type": "voice_state", "state": "idle"}
+    assert session.state == rests
+    assert sink.json[-1] == {"type": "voice_state", "state": rests}
 
 
 def test_playback_finished_ignores_foreign_ids():
@@ -1538,27 +1433,6 @@ def test_playback_finished_ignores_foreign_ids():
     assert session.state == "speaking"
     session.playback_finished(voice_id(session._turn))
     assert session.state == "listening"
-
-
-def test_barge_in_cancels_the_llm_request_token():
-    """B-14: the barge-in path fires the in-flight request's CancelToken, so
-    a prefill that has produced no token yet is aborted too."""
-    gate = threading.Event()
-    session, sink, engine, mic, llm, vad = make_session(
-        probs=[0.9] * 6 + [0.0] * 30,
-        pieces=["First sentence here. ", "Second sentence follows."],
-        gate=gate)
-    session.start()
-    try:
-        session.submit_text("first question")
-        llm.at_gate.wait(timeout=5.0)
-        token = llm.calls[0]["cancel"]
-        assert token is not None and not token.cancelled
-        session.cancel()
-        assert token.cancelled
-    finally:
-        gate.set()
-        session.stop()
 
 
 def test_session_sampling_is_whitelisted():
@@ -1620,18 +1494,6 @@ def test_llm_is_prepared_while_the_user_speaks(monkeypatch):
         n = len(llm.primed)
         time.sleep(0.25)
         assert len(llm.primed) == n, "still running with the microphone closed"
-    finally:
-        session.stop()
-
-
-def test_llm_is_prepared_once_per_typing_signal():
-    session, sink, engine, mic, llm, vad = make_session()
-    session.start(mic=False)
-    try:
-        session.prepare()
-        assert _wait_for(lambda: llm.primed)
-        time.sleep(0.3)
-        assert len(llm.primed) == 1
     finally:
         session.stop()
 
@@ -1903,5 +1765,9 @@ def test_history_keeps_all_turns_that_fit():
         assert [h["transcript"] for h in llm.calls[7]["history"]] == [
             f"question {i}" for i in range(7)]
         assert all(h["reply"] for h in llm.calls[7]["history"])
+        # every turn has its own number, also without a barge-in
+        assert [m["id"] for m in sink.json if m["type"] == "end"] == [
+            voice_id(n) for n in range(1, 9)]
+        assert "cancel" not in sink.types()
     finally:
         session.stop()

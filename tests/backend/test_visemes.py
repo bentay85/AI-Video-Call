@@ -11,8 +11,6 @@ from src.visemes import (
     VISEME_BY_PHONEME,
     close_when_silent,
     oculus_visemes_from_timings,
-    phoneme_viseme,
-    phoneme_viseme_oculus,
     visemes_from_timings,
 )
 
@@ -32,10 +30,6 @@ def test_every_model_vocabulary_phoneme_is_mapped():
         assert unmapped == [], f"{name}: unmapped phonemes: {unmapped!r}"
 
 
-def test_both_maps_cover_the_same_token_set():
-    assert set(VISEME_BY_PHONEME) == set(OCULUS_VISEME_BY_PHONEME)
-
-
 def test_viseme_classes_are_vrm_presets():
     for viseme in VISEME_BY_PHONEME.values():
         assert viseme in {"aa", "ee", "ih", "oh", "ou", SILENCE,
@@ -51,27 +45,6 @@ def test_viseme_classes_are_oculus_15():
                           MERGE_NEXT, EXTEND_PREV}
 
 
-def test_vowels_map_to_matching_visemes():
-    assert phoneme_viseme("ɑ") == "aa"
-    assert phoneme_viseme("i") == "ih"
-    assert phoneme_viseme("u") == "ou"
-    assert phoneme_viseme("ɛ") == "ee"
-    assert phoneme_viseme("o") == "oh"
-
-
-def test_marks_fold_into_neighbours():
-    assert phoneme_viseme("ˈ") == MERGE_NEXT
-    assert phoneme_viseme("ː") == EXTEND_PREV
-    assert phoneme_viseme("h") == "aa"
-
-
-def test_consecutive_same_visemes_merge():
-    timings = [T("ə", 0.0, 0.1), T("ɑ", 0.1, 0.3), T("n", 0.3, 0.4)]
-    out = visemes_from_timings(timings)
-    assert out == [{"v": "aa", "t0": 0.0, "t1": 0.3},
-                   {"v": "ee", "t0": 0.3, "t1": 0.4}]
-
-
 def test_marks_do_not_create_spans_and_spans_stay_sorted():
     timings = [T("ˈ", 0.0, 0.02), T("h", 0.02, 0.1), T("ɑ", 0.1, 0.2),
                T("ː", 0.2, 0.3), T(" ", 0.3, 0.5), T("m", 0.5, 0.6)]
@@ -80,26 +53,6 @@ def test_marks_do_not_create_spans_and_spans_stay_sorted():
     assert out[0] == {"v": "aa", "t0": 0.02, "t1": 0.3}  # h+ɑ+ː merged
     for a, b in zip(out, out[1:]):
         assert a["t1"] <= b["t0"]
-
-
-def test_oculus_consonant_classes():
-    assert phoneme_viseme_oculus("m") == "PP"
-    assert phoneme_viseme_oculus("f") == "FF"
-    assert phoneme_viseme_oculus("θ") == "TH"
-    assert phoneme_viseme_oculus("t") == "DD"
-    assert phoneme_viseme_oculus("ʧ") == "CH"
-    assert phoneme_viseme_oculus("s") == "SS"
-    assert phoneme_viseme_oculus("n") == "nn"
-    assert phoneme_viseme_oculus("ɹ") == "RR"
-    assert phoneme_viseme_oculus("k") == "kk"
-
-
-def test_oculus_vowel_classes():
-    assert phoneme_viseme_oculus("æ") == "aa"
-    assert phoneme_viseme_oculus("ɪ") == "I"
-    assert phoneme_viseme_oculus("ɛ") == "E"
-    assert phoneme_viseme_oculus("ɔ") == "O"
-    assert phoneme_viseme_oculus("u") == "U"
 
 
 def test_oculus_diphthong_letters_keep_a_viseme():

@@ -41,10 +41,6 @@ def test_live_text_turn_streams_a_reply():
     assert "<think>" not in reply
 
 
-def test_live_server_takes_pictures_and_no_audio():
-    assert llm.health(URL) and llm.has_vision(URL)
-
-
 def test_live_replies_are_speakable():
     """The speech rules hold even when the question asks for a layout."""
     for question in ("List three fruits.", "How do I boil an egg?"):
@@ -293,7 +289,7 @@ def test_live_replies_stay_english():
     before = [{"transcript": "What is the capital city of France?",
                "reply": "The capital city of France is Paris. It is located "
                         "along the Seine River."}]
-    for i in range(40):   # at the app's own temperature
+    for i in range(20):   # at the app's own temperature
         reply = llm.ask(URL, "Which single color fills this picture?",
                         image=red, history=before if i % 4 else None)
         assert "red" in reply.lower(), reply

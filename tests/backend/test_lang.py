@@ -27,14 +27,10 @@ def test_lang_for_voice_covers_every_prefix_letter():
         # bare single letters (older voices.bin naming) work too
         "b": "en-gb", "e": "es", "f": "fr-fr", "h": "hi", "i": "it",
         "j": "ja", "p": "pt-br", "z": "cmn",
+        "nope": "en-us", "": "en-us",
     }
     for voice, want in table.items():
         assert lang_for_voice(voice) == want, voice
-
-
-def test_lang_for_voice_defaults_unknown_to_en_us():
-    assert lang_for_voice("nope") == "en-us"
-    assert lang_for_voice("") == "en-us"
 
 
 def test_every_language_is_known_to_the_phonemizer():

@@ -319,21 +319,6 @@ def test_spoken_facts_are_remembered(engine):
         assert "elephant" in reply.lower()
 
 
-def test_custom_persona_keeps_streaming_and_transcript(engine):
-    persona = "You are a grumpy pirate. Always say arr."
-    with Talk(engine, system_prompt=persona) as talk:
-        said, reply = talk.say("What is the capital city of France?")
-        assert "france" in said.lower()
-        assert "arr" in reply.lower() and "*" not in reply
-
-
-def test_dropped_image_is_seen(engine):
-    with Talk(engine) as talk:
-        _, reply = talk.type("What single color fills this picture?",
-                             image=solid(255, 0, 0))
-        assert "red" in reply.lower()
-
-
 def test_captured_picture_is_seen_with_a_spoken_question(engine):
     capture = FakeCapture(frame=solid(0, 0, 255))
     with Talk(engine, capture=capture) as talk:

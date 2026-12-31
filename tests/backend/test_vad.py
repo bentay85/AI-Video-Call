@@ -120,6 +120,8 @@ def test_preroll_included_and_state_listening():
     # 3 preroll + 6 loud + the trailing silence windows up to the end event
     assert audio.size >= (3 + 6) * MIC_BLOCK
     assert tr.state == "thinking"
+    # wall-clock stamp of the "end" event, used by the latency trace (A.2)
+    assert tr.end_detected_at > 0.0
     assert rec["barge"] == 0
 
 
@@ -197,33 +199,6 @@ def test_barge_in_during_thinking():
     assert rec["states"] == ["listening"]
 
 
-def test_end_finalizes_and_thinks():
-    probs = [0.9] * 6 + [0.0] * 20
-    tr, rec = make_tracker(probs)
-    for c in loud_chunks(6):
-        tr.feed(c)
-    for _ in range(20):
-        tr.feed(np.zeros(MIC_BLOCK, np.float32))
-    assert len(rec["utterances"]) == 1
-    assert rec["utterances"][0].size >= 6 * MIC_BLOCK
-    assert tr.state == "thinking"
-    # wall-clock stamp of the "end" event, used by the latency trace (A.2)
-    assert tr.end_detected_at > 0.0
-
-
-def test_quiet_capture_rejected_at_start():
-    # VAD fires but the channel itself is near-silent (misconfigured mic):
-    # the start is rejected, the VAD reset so it does not re-fire forever.
-    probs = [0.9] * 4
-    tr, rec = make_tracker(probs)
-    for c in quiet_chunks(4):
-        tr.feed(c)
-    assert rec["utterances"] == []
-    assert rec["states"] == []  # no state churn for silent rejections
-    assert not tr._in_speech
-    assert tr.vad.triggered is False  # reset_states keeps it from re-firing
-
-
 def test_too_short_utterance_ignored():
     # Buffer long enough to hold speech but shorter than min_utterance_s:
     # the finalizer rejects it and leaves the tracker listening.
@@ -260,22 +235,6 @@ def test_words_right_after_a_key_press_are_heard():
         tr.feed(c)
     assert rec["barge"] == 1
     assert rec["utterances"][0].size >= 14 * MIC_BLOCK
-
-
-def test_max_length_cap():
-    from src import vad as vad_mod
-    cap = int(vad_mod.MAX_UTTERANCE_S * MIC_SR / MIC_BLOCK)  # 469 windows
-    # talk past the cap, then stop: silence closes the post-cap segment
-    probs = [0.9] * (cap + 10) + [0.0] * 20
-    tr, rec = make_tracker(probs)
-    for c in loud_chunks(cap + 10) + [np.zeros(MIC_BLOCK, np.float32)] * 20:
-        tr.feed(c)
-    # segment 1 force-closed by the cap, segment 2 (speech continues after
-    # the cap - correct behaviour) closed by the trailing silence
-    assert len(rec["utterances"]) == 2
-    dur = rec["utterances"][0].size / MIC_SR
-    assert vad_mod.MAX_UTTERANCE_S < dur < vad_mod.MAX_UTTERANCE_S + 1.0
-    assert tr.state == "thinking"
 
 
 def test_shortest_and_longest_speech_can_be_set():

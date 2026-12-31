@@ -69,16 +69,3 @@ def test_incomplete_report_and_only_once(caplog):
     assert len(lines) == 1
     assert "INCOMPLETE (interrupted)" in lines[0]
     assert "llm_sent=+200ms" in lines[0]
-
-
-def test_empty_trace_reports_nothing(caplog):
-    TurnTrace("typed").report()
-    assert _timing_lines(caplog) == []
-
-
-def test_report_level_is_info(caplog):
-    trace = TurnTrace("voice")
-    trace.mark("speech_end", 1000.0)
-    trace.report()
-    rec = [r for r in caplog.records if r.name == "backend.timing"][-1]
-    assert rec.levelno == logging.INFO

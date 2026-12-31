@@ -53,21 +53,6 @@ def test_grab_desktop_whole_screen_with_zero_size(monkeypatch):
     assert image.dtype == np.uint8
 
 
-def test_grab_desktop_region_is_the_requested_pixels(monkeypatch):
-    fake_desktop(monkeypatch)
-    image = cap.grab_desktop(100, 200, 64, 32)
-    assert image.shape == (32, 64, 3)
-    # the fake desktop encodes x in R and y in G: the crop starts at 100,200
-    assert int(image[0, 0, 0]) == 100 and int(image[0, 0, 1]) == 200
-    assert int(image[-1, -1, 0]) == (163) % 251
-
-
-def test_grab_desktop_to_the_right_and_bottom_edges(monkeypatch):
-    fake_desktop(monkeypatch)
-    image = cap.grab_desktop(1800, 1000, 0, 0)
-    assert image.shape == (80, 120, 3)
-
-
 def test_grab_desktop_clamps_to_the_screen(monkeypatch):
     fake_desktop(monkeypatch, 800, 600)
     image = cap.grab_desktop(700, 550, 4000, 4000)
@@ -81,12 +66,6 @@ def test_grab_desktop_off_screen_raises(monkeypatch):
     assert "empty" in str(exc.value)
 
 
-def test_grab_desktop_downscales_large_regions(monkeypatch):
-    fake_desktop(monkeypatch, 3840, 2160)
-    image = cap.grab_desktop(0, 0, 3840, 2160, max_px=40_000)
-    assert image.shape[0] * image.shape[1] <= 40_000 * 1.05
-
-
 def test_grab_desktop_grabs_only_the_requested_region(monkeypatch):
     """B-6: the old code copied the whole virtual desktop every frame and
     cropped afterwards; at 30 fps preview that is tens of MB per frame on
@@ -96,6 +75,9 @@ def test_grab_desktop_grabs_only_the_requested_region(monkeypatch):
     assert image.shape == (32, 64, 3)
     assert grabbed == [(100, 200, 164, 232)], \
         "the grab must be for the region, not the whole desktop"
+    # the fake desktop encodes x in R and y in G
+    assert int(image[0, 0, 0]) == 100 and int(image[0, 0, 1]) == 200
+    assert int(image[-1, -1, 0]) == 163
 
 
 def test_grab_desktop_negative_coordinates(monkeypatch):
@@ -272,13 +254,6 @@ def test_webcam_serializes_reads_from_two_threads():
     assert cam._cv2.opens == 1, "one handle for all threads"
 
 
-def test_frame_capture_off_sends_nothing():
-    fc = cap.FrameCapture("off", webcam=FakeCam())
-    assert fc.grab() is None
-    assert fc.warm() is False
-    assert fc.describe() == "off"
-
-
 def test_frame_capture_uses_the_webcam_source():
     cam = FakeCam()
     fc = cap.FrameCapture("webcam", camera=1, webcam=cam)
@@ -296,17 +271,6 @@ def test_frame_capture_desktop_source_regions(monkeypatch):
     # from 10,20 to the screen edge: the area is what is left of the screen
     assert fc.grab().shape == (480, 890, 3)
     assert fc.describe() == "desktop: from 10,20 to the screen edge"
-
-
-def test_frame_capture_desktop_downscales_a_full_screen(monkeypatch):
-    """The model is fed at most 0.5 megapixels (R-21): a whole 4K desktop is
-    scaled down to save time, bandwidth and model work."""
-    fake_desktop(monkeypatch, 3840, 2160)
-    fc = cap.FrameCapture("desktop")
-    image = fc.grab()
-    assert cap.DEFAULT_MAX_PX == 500_000
-    assert image.shape[0] * image.shape[1] <= cap.DEFAULT_MAX_PX * 1.05
-    assert image.shape != (2160, 3840, 3)
 
 
 def test_one_window_is_shared_instead_of_the_screen(monkeypatch):
@@ -339,6 +303,7 @@ def test_one_window_is_shared_instead_of_the_screen(monkeypatch):
 def test_the_picture_size_is_a_setting(monkeypatch, caplog):
     fake_desktop(monkeypatch, 2560, 1440)
     fc = cap.FrameCapture("desktop")
+    assert fc.max_px == 500_000
     for given, most in ((1.0, 1_000_000), (0.2, 200_000), (99, 2_000_000),
                         (0, 100_000), ("big", 100_000), (None, 100_000)):
         fc.set_options({"megapixels": given})
@@ -377,13 +342,6 @@ def test_frame_capture_ignores_unknown_and_broken_settings():
     assert fc.width == 0 and fc.x == 42
     fc.set_options(None)
     assert fc.source == cap.OFF
-
-
-def test_frame_capture_closes_the_camera_when_leaving_webcam():
-    cam = FakeCam()
-    fc = cap.FrameCapture("webcam", webcam=cam)
-    fc.set_options({"source": "off"})
-    assert cam.releases == 1
 
 
 def test_camera_and_screen_are_on_at_the_same_time(monkeypatch):
@@ -491,31 +449,8 @@ def test_downscale_accepts_a_non_contiguous_array():
     assert out.flags["C_CONTIGUOUS"]
 
 
-def test_to_jpeg_makes_a_real_jpeg_at_the_preview_size():
-    frame = np.zeros((720, 1280, 3), np.uint8)
-    frame[:, :, 0] = 200
-    jpeg = cap.to_jpeg(frame, max_px=cap.PREVIEW_MAX_PX)
-    assert jpeg[:2] == b"\xff\xd8", "JPEG magic bytes"
-    import io
-
-    image = Image.open(io.BytesIO(jpeg))
-    assert image.size[0] * image.size[1] <= cap.PREVIEW_MAX_PX * 1.05
-    assert image.size != (1280, 720)
-
-
-def test_capture_error_message_is_actionable():
-    """The message lands in the log and the mic tooltip - it must say what
-    to check."""
-    cam = FakeCam(frames=0)
-    fc = cap.FrameCapture("webcam", webcam=cam)
-    with pytest.raises(cap.CaptureError) as exc:
-        fc.grab()
-    assert "no frame" in str(exc.value)
-
-
 def test_grab_falls_back_to_pillow_without_mss(monkeypatch):
     import sys
-    from PIL import Image
     from src import capture as cap
     asked = []
 

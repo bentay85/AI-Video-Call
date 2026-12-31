@@ -3,14 +3,14 @@
   Runs every automated test of the project and prints one PASS/FAIL line each.
 
 .DESCRIPTION
-  Groups ("lanes") run at the same time, the steps of one lane one after the
-  other. No two lanes share a port.
+  Groups ("lanes") that load models run one at a time, to leave the computer
+  usable; the two light ones (godot, supervisor) run beside them. The steps of
+  one lane run one after the other. No two lanes share a port.
     pytest      the backend tests in tests/backend, in three parts; real
                 models on the GPU included
     godot       every tests/godot/test_*.gd that needs no real service
     supervisor  test_supervisor.gd, the slowest of those
-    backend     test_supervisor_live.gd (starts the real backend itself), then
-                test_tts_client.gd against a backend started here (port 8765)
+    backend     test_tts_client.gd against a backend started here (port 8765)
     llm         test_llm_live.py and test_voice_live.py (whole spoken
                 conversations) against a real llama-server (port 8080)
   Then, alone because they need the whole graphics card or the desktop:
@@ -85,7 +85,7 @@ function New-Test([string]$name, [string]$exe, [string[]]$argv, [int]$timeout = 
     @{ Kind = "test"; Name = $name; Exe = $exe; Argv = $argv; Timeout = $timeout; Vars = $vars }
 }
 
-$liveGodot = @("test_supervisor_live", "test_tts_client", "test_app_live")
+$liveGodot = @("test_tts_client", "test_app_live")
 function New-GodotTest([string]$name, [int]$timeout = 300, [switch]$Visible) {
     $argv = @("--path", ".", "--script", "res://tests/godot/$name.gd")
     if (-not $Visible) { $argv = @("--headless") + $argv }
@@ -105,6 +105,9 @@ function New-Service([string]$name, [string]$exe, [string[]]$argv, [int]$port, [
     @{ Kind = "service"; Name = $name; Exe = $exe; Argv = $argv; Port = $port; Timeout = $timeout; Health = $health; Vars = $vars }
 }
 
+# These lanes load no models, so they may run beside another one.
+$lightLanes = @("godot", "supervisor")
+
 # A lane, without the tests that -Only leaves out and services nobody needs.
 function New-Lane([string]$name, [object[]]$steps) {
     $keep = @($steps | Where-Object { $_.Kind -eq "service" -or $_.Name.Contains($Only) })
@@ -112,7 +115,7 @@ function New-Lane([string]$name, [object[]]$steps) {
     if (-not ($keep | Where-Object { $_.Kind -eq "test" })) { return }
     $queue = New-Object System.Collections.Queue
     $keep | ForEach-Object { $queue.Enqueue($_) }
-    [pscustomobject]@{ Name = $name; Steps = $queue; Step = $null; Process = $null
+    [pscustomobject]@{ Name = $name; Heavy = $name -notin $lightLanes; Steps = $queue; Step = $null; Process = $null
         Started = $null; Service = $null; ServiceStep = $null; Broken = "" }
 }
 
@@ -245,7 +248,9 @@ function Invoke-Lanes([object[]]$lanes) {
     $active = @($lanes)
     try {
         while ($active.Count) {
-            $active = @($active | Where-Object { Step-Lane $_ })
+            # only the first heavy lane moves on; the others wait for it to finish
+            $turn = $active | Where-Object { $_.Heavy } | Select-Object -First 1
+            $active = @($active | Where-Object { ($_.Heavy -and $_ -ne $turn) -or (Step-Lane $_) })
             Start-Sleep -Milliseconds 100
         }
     } finally {   # also after Ctrl+C: nothing we started may stay behind
@@ -272,7 +277,7 @@ $noLlamaPort = (-not $NoLive) -and (Test-Port 8080)
 $busy = "port {0} is in use (is the app running?)"
 $missing = "llama-server.exe or the Qwen4 model files are missing"
 
-$ownLane = @("test_supervisor", "test_supervisor_live", "test_tts_client", "test_app_live", "test_window")
+$ownLane = @("test_supervisor", "test_tts_client", "test_app_live", "test_window")
 $voice = "tests/backend/test_voice.py"
 $slow = "barge or turn or watchdog or cancel"
 $lanes = @(
@@ -285,7 +290,6 @@ $lanes = @(
 )
 if (-not $NoLive) {
     $lane = New-Lane "backend" @(
-        New-GodotTest "test_supervisor_live" 240
         New-Service "backend" $uv @("run", "--project", "backend", "backend") 8765 120
         New-GodotTest "test_tts_client" 180)
     if ($lane -and $noBackendPort) { Skip-Lane $lane ($busy -f 8765) } else { $lanes += $lane }

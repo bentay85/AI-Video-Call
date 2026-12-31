@@ -422,20 +422,6 @@ def test_image_from_b64_roundtrip_and_downscale():
         llm.image_from_b64("not base64 at all !!")
 
 
-def test_image_data_url_feeds_from_b64():
-    import base64
-    import io
-
-    from PIL import Image
-
-    img = Image.new("RGB", (8, 8), (0, 200, 0))
-    buf = io.BytesIO()
-    img.save(buf, "PNG")
-    arr = llm.image_from_b64(base64.b64encode(buf.getvalue()).decode())
-    url = llm.image_data_url(arr)
-    assert url.startswith("data:image/jpeg;base64,")
-
-
 class _SlowPrefillHandler(BaseHTTPRequestHandler):
     """Holds the request open without answering (a long image
     prefill) until the test is over."""

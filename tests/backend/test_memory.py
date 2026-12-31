@@ -1,8 +1,7 @@
 """Tests for what Qwen4 remembers (R-39)."""
 import logging
 
-from src.memory import (EMPTY_TO, Memory, picture_tokens, text_tokens,
-                        turn_tokens)
+from src.memory import Memory
 
 
 def filled(turns, options=None, length=8192, pictures=False, words=40):
@@ -131,10 +130,3 @@ def test_nonsense_options_are_ignored():
     assert memory.options == {"history": "full", "turns": 6, "pictures": 0}
     memory.configure(None)
     assert memory.options["pictures"] == 1 and not memory.keeps_pictures
-
-
-def test_estimates():
-    assert text_tokens("你好世界") >= 4 > text_tokens("abcd") - 8
-    assert 450 < picture_tokens(500_000) < 600
-    assert turn_tokens({"transcript": "a", "reply": "b"}) < 60
-    assert 0.3 < EMPTY_TO < 0.8

@@ -327,6 +327,7 @@ def test_handler_voice_cancel_reaches_the_session(monkeypatch):
                         lambda sink, cmd, engine, session=None, capture=None, stt=None, vad=None, face=None, tools=None:
                         spy)
     ws = FakeWsMessages([
+        json.dumps({"type": "voice_cancel"}),   # no session yet
         json.dumps({"type": "voice_start"}),
         json.dumps({"type": "voice_cancel"}),
         json.dumps({"type": "voice_cancel"})])
@@ -358,17 +359,6 @@ def test_handler_voice_prepare(monkeypatch):
     assert spy.prepares == 1
     assert not [s for s in ws.sent if isinstance(s, str)
                 and json.loads(s)["type"] == "error"]
-
-
-def test_handler_voice_cancel_without_session_is_harmless():
-    """B-9: cancel before any voice_start must not error out the handler."""
-    from src.server import handler
-    ws = FakeWsMessages([json.dumps({"type": "voice_cancel"}),
-                         json.dumps({"type": "ping"})])
-    asyncio.run(handler(ws, Models(None)))
-    frames = [json.loads(s) for s in ws.sent if isinstance(s, str)]
-    assert not [f for f in frames if f["type"] == "error"]
-    assert any(f["type"] == "pong" for f in frames), "the loop kept reading"
 
 
 def test_voice_start_maps_options():

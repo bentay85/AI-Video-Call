@@ -1,6 +1,7 @@
 """Tests for tests/run_tests.ps1: a copy of it in a scratch project runs one
 made-up Godot test, with a batch file in the place of Godot."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -55,3 +56,28 @@ def test_waits_for_output_that_is_still_in_use(tmp_path, text, code):
     assert done.returncode == code, done.stdout + done.stderr
     assert "being used by another process" not in done.stdout + done.stderr
     assert text in out
+
+
+def test_groups_that_load_models_run_one_at_a_time(tmp_path):
+    tests = tmp_path / "tests"
+    (tests / "godot").mkdir(parents=True)
+    (tests / "godot" / "test_made_up.gd").write_text("")
+    shutil.copy(SCRIPT, tests)
+    order = tmp_path / "order.txt"
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    # in the place of uv, which starts the three pytest groups
+    (stubs / "uv.bat").write_text(
+        f'@echo off\necho start>>"{order}"\nping -n 3 127.0.0.1 >nul\n'
+        f'echo end>>"{order}"\nexit /b 0\n')
+    godot = tmp_path / "godot.bat"
+    godot.write_text("@echo off\nexit /b 0\n")
+    env = {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+         "-File", str(tests / "run_tests.ps1"), "-NoLive", "-NoWindow",
+         "-Godot", str(godot)],
+        capture_output=True, text=True, errors="replace", timeout=90, env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert order.read_text().split() == ["start", "end"] * 3
+    assert "TOTAL 5 run, 0 failed" in done.stdout   # the light ones ran too
