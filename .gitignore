@@ -25,3 +25,10 @@ tts_test_output.wav
 
 # The exported app (R-17), and what it unpacks beside itself when run there
 build/
+/*.exe
+
+# Scratch files of a running task
+temp/
+
+# Own MCP servers, to try R-36 with; they are not part of the app
+/mcp/
